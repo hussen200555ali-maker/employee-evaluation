@@ -67,6 +67,8 @@ $router->get('employees/:id', 'App\Controllers\EmployeeController@show');
 $router->get('employees/:id/edit', 'App\Controllers\EmployeeController@edit');
 $router->post('employees/update', 'App\Controllers\EmployeeController@update');
 $router->post('employees/delete', 'App\Controllers\EmployeeController@destroy');
+// CD-014 / OOS-5: العمليات الجماعية على الموظفين
+$router->post('employees/bulk', 'App\Controllers\EmployeeController@bulkAction');
  
 // --- المناصب (Positions) ---
 $router->get('employees/positions', 'App\Controllers\PositionsController@index');
@@ -89,6 +91,8 @@ $router->post('admin/users/delete', 'App\Controllers\Admin\UserController@destro
 $router->post('admin/users/update-role', 'App\Controllers\Admin\UserController@updateRole');
 $router->post('admin/users/toggle-status', 'App\Controllers\Admin\UserController@toggleStatus');
 $router->post('admin/users/reset-password', 'App\Controllers\Admin\UserController@resetPassword');
+// CD-014 / OOS-5: العمليات الجماعية على المستخدمين
+$router->post('admin/users/bulk', 'App\Controllers\Admin\UserController@bulkAction');
 
 // --- إدارة الأدوار والصلاحيات (Roles & Permissions) ---
 $router->get('admin/roles', 'App\Controllers\Admin\RoleController@index');
@@ -98,7 +102,7 @@ $router->post('admin/roles/update', 'App\Controllers\Admin\RoleController@update
 $router->post('admin/roles/delete', 'App\Controllers\Admin\RoleController@destroy');
 $router->post('admin/roles/update-permission', 'App\Controllers\Admin\RoleController@updatePermission');
 
-// --- grading scales ---
+// --- سلم التقديرات ---
 $router->get('grading-scales', 'App\Controllers\GradingScaleController@index');
 $router->post('grading-scales', 'App\Controllers\GradingScaleController@store');
 $router->post('grading-scales/delete', 'App\Controllers\GradingScaleController@destroy');
@@ -213,22 +217,6 @@ $router->get('training/workshops/evaluations/show/:id', 'App\Controllers\Worksho
 
 /*
 |==========================================================================
-| 7. التقارير والتحليل (Reports & Analysis)
-|==========================================================================
-*/
-// --- التقارير المؤسسية الشاملة ---
-// --- التقارير الموحدة (المرحلة 3) ---
-// --- CD-008: Report Builder + Core Reports (CP-B) ---
-// --- التقارير الإحصائية الرسمية + ملفات الأداء (المرحلة 4) ---
-
-// --- تقارير التدريب ---
-
-// --- تقارير الورش ---
-
-// --- التحليل الاستراتيجي للأداء ---
-
-/*
-|==========================================================================
 | 8. النسخ الاحتياطي المتكامل (Integrated Backup System)
 |==========================================================================
 */
@@ -302,10 +290,6 @@ $router->get('api/templates/by-position/:position_id', 'App\Controllers\ApiContr
 $router->get('api/templates/by-scope/:scope', 'App\Controllers\ApiController@getTemplatesByScope');
 $router->get('api/to-hijri', 'App\Controllers\ApiController@toHijri');
 
-// --- API خاصة بالتقارير ---
-
-// --- API خاصة بالتحليل ---
-
 /*
 |==========================================================================
 | إعدادات التصنيف الديناميكي
@@ -313,19 +297,6 @@ $router->get('api/to-hijri', 'App\Controllers\ApiController@toHijri');
 */
 $router->get('settings/rating', 'App\Controllers\SettingsController@rating');
 $router->post('settings/rating/save', 'App\Controllers\SettingsController@saveRating');
-
-/*
-|==========================================================================
-| أرشيف الدورات والورش
-|==========================================================================
-*/
-
-
-/*
-|==========================================================================
-| التقارير الإدارية (جديد)
-|==========================================================================
-*/
 
 /*
 |==========================================================================

@@ -472,6 +472,25 @@ public function deleteUser($id) {
     $this->db->bind(':id', $id);
     return $this->db->execute();
 }
+
+/**
+ * CD-014 / OOS-5: تعيين حالة مستخدم صراحةً (active|suspended) للعمليات الجماعية.
+ * لا تُغيّر الحالة إن كانت مطابقة (تُرجع true دون كتابة) لتفادي سجلات تدقيق زائفة.
+ *
+ * @param int $userId
+ * @param string $status 'active' أو 'suspended'
+ * @return bool
+ */
+public function setStatus($userId, $status) {
+    if (!in_array($status, ['active', 'suspended'], true)) {
+        return false;
+    }
+    $this->db->query("UPDATE users SET status = :s1 WHERE id = :id AND status <> :s2");
+    $this->db->bind(':s1', $status);
+    $this->db->bind(':id', (int)$userId);
+    $this->db->bind(':s2', $status);
+    return $this->db->execute();
+}
 /**
  * حارس موحّد لتغيير كلمة المرور: فرض السياسة + التقاط الهاش القديم (بند 11).
  *

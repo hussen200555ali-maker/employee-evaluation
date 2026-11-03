@@ -6,6 +6,8 @@ $qs = function($over=[]) use($filters){
     return http_build_query($p);
 };
 $branchJson=json_encode(array_map(fn($b)=>['id'=>$b->id,'name'=>$b->name], $branches ?? []), JSON_UNESCAPED_UNICODE);
+$bulkEnabledEmp    = App\Core\Auth::userHasPermission('employees.edit') || App\Core\Auth::userHasPermission('employees.delete');
+$canDeleteEmployees = App\Core\Auth::userHasPermission('employees.delete');
 ?>
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700;800;900&display=swap');
@@ -90,6 +92,20 @@ $branchJson=json_encode(array_map(fn($b)=>['id'=>$b->id,'name'=>$b->name], $bran
 
 @keyframes fadeIn{from{opacity:0;transform:translateY(8px);}to{opacity:1;transform:none;}}
 
+.bulk-toolbar{display:none;align-items:center;gap:10px;flex-wrap:wrap;background:var(--card);border:1px solid var(--border);border-right:4px solid var(--brand);border-radius:12px;padding:12px 16px;margin-bottom:16px;box-shadow:var(--shadow-sm);}
+.bulk-toolbar.is-active{display:flex;}
+.bulk-toolbar__count{font-size:14px;color:var(--muted);font-weight:600;margin-inline-end:6px;}
+.bulk-toolbar__count strong{color:var(--brand);font-size:16px;}
+.bulk-btn{display:inline-flex;align-items:center;gap:6px;border:1px solid transparent;border-radius:9px;padding:8px 16px;font-size:13px;font-weight:700;cursor:pointer;transition:all .2s;font-family:'Tajawal',sans-serif;}
+.bulk-btn--on{background:rgba(13,94,82,.12);color:var(--brand);border-color:rgba(13,94,82,.3);}
+.bulk-btn--on:hover{background:var(--brand);color:#fff;}
+.bulk-btn--off{background:rgba(245,158,11,.12);color:#b45309;border-color:rgba(245,158,11,.3);}
+.bulk-btn--off:hover{background:#b45309;color:#fff;}
+.bulk-btn--del{background:rgba(239,68,68,.1);color:#dc2626;border-color:rgba(239,68,68,.25);}
+.bulk-btn--del:hover{background:#dc2626;color:#fff;}
+.bulk-col{width:42px;text-align:center;}
+.bulk-col input[type="checkbox"]{width:16px;height:16px;cursor:pointer;accent-color:var(--brand);}
+
 @media(max-width:900px){
     .table-card{overflow-x:auto;}
     .emp-table{min-width:800px;}
@@ -120,6 +136,24 @@ $branchJson=json_encode(array_map(fn($b)=>['id'=>$b->id,'name'=>$b->name], $bran
             <div class="page-stat"><i class="fas fa-briefcase"></i> <strong><?= count($positions) ?></strong> منصب</div>
         </div>
     </div>
+
+    <?php if ($bulkEnabledEmp): ?>
+    <div id="bulkToolbar" class="bulk-toolbar">
+        <span class="bulk-toolbar__count">المحدد: <strong id="bulkCount">0</strong></span>
+        <?php if (App\Core\Auth::userHasPermission('employees.edit')): ?>
+            <button type="button" class="bulk-btn bulk-btn--on" data-bulk-action="activate"><i class="fas fa-user-check"></i> تفعيل</button>
+            <button type="button" class="bulk-btn bulk-btn--off" data-bulk-action="deactivate"><i class="fas fa-user-slash"></i> تعطيل</button>
+        <?php endif; ?>
+        <?php if ($canDeleteEmployees): ?>
+            <button type="button" class="bulk-btn bulk-btn--del" data-bulk-action="delete"><i class="fas fa-trash-alt"></i> حذف</button>
+        <?php endif; ?>
+    </div>
+    <form id="bulkForm" method="POST" action="<?= APP_URL ?>/employees/bulk" style="display:none">
+        <?= csrf_field() ?>
+        <input type="hidden" name="action" id="bulkFormAction" value="">
+        <input type="hidden" name="ids" id="bulkFormIds" value="">
+    </form>
+    <?php endif; ?>
 
     <!-- Filter Card -->
     <form id="empFilterForm" method="get" action="<?= APP_URL ?>/employees" class="emp-filters">
@@ -172,12 +206,13 @@ $branchJson=json_encode(array_map(fn($b)=>['id'=>$b->id,'name'=>$b->name], $bran
     <div class="table-card">
     <div class="table-responsive">
     <table class="emp-table">
-        <thead><tr><th>الرقم الوظيفي</th><th>الموظف</th><th>المنصب</th><th>القسم</th><th>الفرع</th><th>الحالة</th><th class="text-center">الإجراءات</th></tr></thead>
+        <thead><tr><?php if($bulkEnabledEmp): ?><th class="bulk-col"><input type="checkbox" id="bulkSelectAll" title="تحديد الكل"></th><?php endif; ?><th>الرقم الوظيفي</th><th>الموظف</th><th>المنصب</th><th>القسم</th><th>الفرع</th><th>الحالة</th><th class="text-center">الإجراءات</th></tr></thead>
         <tbody>
         <?php if(!empty($employees)): foreach($employees as $e):
             $initials=implode('', array_map(fn($w)=> mb_substr($w,0,1,'UTF-8'), array_slice(explode(' ', trim($e->full_name ?? '')),0,2))); $initials = $initials ?: '؟';
         ?>
             <tr>
+                <?php if($bulkEnabledEmp): ?><td class="bulk-col"><input type="checkbox" class="bulk-check" value="<?= (int)$e->id ?>"></td><?php endif; ?>
                 <td><span class="emp-code-badge"><?= htmlspecialchars($e->emp_code ?: '—') ?></span></td>
                 <td><div class="d-flex align-items-center gap-2"><div class="emp-avatar"><?= htmlspecialchars(mb_strtoupper($initials,'UTF-8')) ?></div><div><a href="<?= APP_URL ?>/employees/<?= (int)$e->id ?>" class="fw-bold text-decoration-none" style="color:var(--text)"><?= htmlspecialchars($e->full_name) ?></a><?php if(!empty($e->nickname)): ?><div style="font-size:12px;color:var(--muted)"><?= htmlspecialchars($e->nickname) ?></div><?php endif; ?></div></div></td>
                 <td><?= htmlspecialchars($e->position_title ?? '—') ?></td>
@@ -187,7 +222,7 @@ $branchJson=json_encode(array_map(fn($b)=>['id'=>$b->id,'name'=>$b->name], $bran
                 <td class="text-center"><div class="d-inline-flex gap-1"><a href="<?= APP_URL ?>/employees/<?= (int)$e->id ?>" class="action-btn view" title="عرض"><i class="fas fa-eye"></i></a><?php if(App\Core\Auth::userHasPermission('employees.profile')): ?><a href="<?= APP_URL ?>/employees/profile/<?= (int)$e->id ?>" class="action-btn view" title="الملف والتقييمات"><i class="fas fa-id-card"></i></a><?php endif; ?><?php if(App\Core\Auth::userHasPermission('employees.edit')): ?><a href="<?= APP_URL ?>/employees/<?= (int)$e->id ?>/edit" class="action-btn edit" title="تعديل"><i class="fas fa-edit"></i></a><?php endif; ?><?php if(App\Core\Auth::userHasPermission('employees.delete')): ?><button class="action-btn delete js-delete-employee" data-id="<?= (int)$e->id ?>" data-name="<?= htmlspecialchars($e->full_name,ENT_QUOTES) ?>" title="حذف"><i class="fas fa-trash-alt"></i></button><?php endif; ?></div></td>
             </tr>
         <?php endforeach; else: ?>
-            <tr><td colspan="7"><div class="empty-state"><i class="fas fa-users-slash d-block mb-2"></i><h6>لا يوجد موظفون يطابقون الفلترة</h6><p class="small mb-3" style="color:var(--muted)">جرّب تغيير البحث أو <a href="<?= APP_URL ?>/employees" style="color:var(--brand)">إعادة تعيين الفلاتر</a></p></div></td></tr>
+            <tr><td colspan="<?= $bulkEnabledEmp ? 8 : 7 ?>"><div class="empty-state"><i class="fas fa-users-slash d-block mb-2"></i><h6>لا يوجد موظفون يطابقون الفلترة</h6><p class="small mb-3" style="color:var(--muted)">جرّب تغيير البحث أو <a href="<?= APP_URL ?>/employees" style="color:var(--brand)">إعادة تعيين الفلاتر</a></p></div></td></tr>
         <?php endif; ?>
         </tbody>
     </table>
@@ -242,4 +277,5 @@ $branchJson=json_encode(array_map(fn($b)=>['id'=>$b->id,'name'=>$b->name], $bran
     }
 })();
 </script>
+<?php if($bulkEnabledEmp): ?><script src="<?= APP_URL ?>/public/js/bulk-actions.js"></script><?php endif; ?>
 <?php require_once APP_ROOT . '/app/Views/layouts/footer.php'; ?>

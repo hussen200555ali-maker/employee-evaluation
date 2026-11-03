@@ -89,7 +89,6 @@ class EmployeeController extends Controller {
     $this->view('employees/show', $data);
 }
 
-
     public function profile($id): void {
         Auth::enforce('employees.profile');
 
@@ -427,6 +426,131 @@ class EmployeeController extends Controller {
         }
         
         // إذا فشل أي شيء، أعد التوجيه.
+        $this->redirect('/employees');
+    }
+
+    /**
+     * CD-014 / OOS-5: العمليات الجماعية على الموظفين.
+     * تفعيل/تعطيل/حذف مجموعة موظفين مع احترام حراسات العملية الفردية:
+     * عدم حذف موظف مرتبط بحساب المستخدم الحالي · منع حذف مدير لديه مرؤوسون.
+     * يجمّع النتيجة في رسالة Flash واحدة + سجل تدقيق موجز لكل عملية.
+     */
+    public function bulkAction() {
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+            $this->redirect('/employees');
+        }
+
+        $action = (string)($_POST['action'] ?? '');
+        if (!in_array($action, ['activate', 'deactivate', 'delete'], true)) {
+            Flash::set('إجراء جماعي غير معروف.', 'error');
+            $this->redirect('/employees');
+        }
+
+        if ($action === 'delete') {
+            Auth::enforce('employees.delete');
+        } else {
+            Auth::enforce('employees.edit');
+        }
+
+        $ids = $_POST['ids'] ?? [];
+        if (is_string($ids)) {
+            $ids = explode(',', $ids);
+        }
+        if (!is_array($ids)) {
+            $ids = [];
+        }
+        $ids = array_values(array_unique(array_filter(array_map('intval', $ids), fn($v) => $v > 0)));
+        if ($ids === []) {
+            Flash::set('لم يتم اختيار أي موظف.', 'warning');
+            $this->redirect('/employees');
+        }
+
+        $employeeModel = new Employee();
+        $currentUser = Auth::user();
+        $selfEmployeeId = $currentUser && isset($currentUser->employee_id) ? (int)$currentUser->employee_id : 0;
+        $done = 0;
+        $failed = 0;
+        $skipped = [];
+
+        foreach ($ids as $id) {
+            try {
+                $before = $employeeModel->findById($id);
+                if (!$before) {
+                    $skipped[] = 'موظف غير موجود (' . $id . ')';
+                    continue;
+                }
+
+                if ($selfEmployeeId > 0 && $id === $selfEmployeeId) {
+                    $skipped[] = 'حسابك الحالي';
+                    continue;
+                }
+
+                if ($action === 'delete') {
+                    $reports = $employeeModel->countDirectReports($id);
+                    if ($reports > 0) {
+                        $skipped[] = $before->full_name . ' (لديه ' . $reports . ' مرؤوسين)';
+                        Audit::log('EMPLOYEE_DELETE_BLOCKED_REPORTS', $id, 'employees', [
+                            'direct_reports' => $reports,
+                            'via' => 'bulk',
+                        ]);
+                        continue;
+                    }
+                    if ($employeeModel->delete($id)) {
+                        Audit::log('EMPLOYEE_DELETE', $id, 'employees', (array)$before);
+                        $done++;
+                    } else {
+                        $failed++;
+                    }
+                    continue;
+                }
+
+                $active = $action === 'activate';
+                if ($employeeModel->setActiveStatus($id, $active)) {
+                    Audit::log($active ? 'EMPLOYEE_ACTIVATED' : 'EMPLOYEE_DEACTIVATED', $id, 'employees', [
+                        'old' => ['is_active' => (int)$before->is_active],
+                        'new' => ['is_active' => $active ? 1 : 0],
+                        'via' => 'bulk',
+                    ]);
+                    $done++;
+                } else {
+                    $failed++;
+                }
+            } catch (\PDOException $e) {
+                $failed++;
+                if ($e->getCode() == 23000) {
+                    $skipped[] = 'مرتبط ببيانات أخرى (' . $id . ')';
+                } else {
+                    error_log('bulkAction(employees) فشل للموظف ' . $id . ': ' . $e->getMessage());
+                }
+            } catch (\Exception $e) {
+                $failed++;
+                error_log('bulkAction(employees) فشل للموظف ' . $id . ': ' . $e->getMessage());
+            }
+        }
+
+        $label = ['activate' => 'تفعيل', 'deactivate' => 'تعطيل', 'delete' => 'حذف'][$action];
+        Audit::log('BULK_EMPLOYEE_ACTION', null, 'employees', [
+            'action' => $action,
+            'requested' => count($ids),
+            'done' => $done,
+            'failed' => $failed,
+            'skipped' => count($skipped),
+            'actor_id' => Auth::id(),
+        ]);
+
+        $message = sprintf('تم %s %d موظفًا بنجاح', $label, $done);
+        if ($failed > 0) {
+            $message .= sprintf('، وفشل %d', $failed);
+        }
+        if ($skipped !== []) {
+            $message .= '. تم التخطي: ' . implode('، ', array_slice($skipped, 0, 5));
+            if (count($skipped) > 5) {
+                $message .= ' و' . (count($skipped) - 5) . ' أخرى';
+            }
+        }
+        $message .= '.';
+        Flash::set($message, $failed > 0 ? 'warning' : 'success');
+
         $this->redirect('/employees');
     }
 

@@ -536,6 +536,159 @@ public function resetPassword() {
     }
 
     /**
+     * CD-014 / OOS-5: العمليات الجماعية على المستخدمين.
+     * يفعل/يعلّق/يحذف مجموعة مستخدمين مع احترام كل حراسات العملية الفردية:
+     * عدم المساس بالحساب الذاتي · حماية آخر مدير نظام · منع حذف المرتبطين بسجلات.
+     * يجمّع النتيجة في رسالة Flash واحدة + سجل تدقيق موجز لكل عملية.
+     */
+    public function bulkAction() {
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+            $this->redirect('/admin/users');
+        }
+
+        $action = (string)($_POST['action'] ?? '');
+        if (!in_array($action, ['activate', 'suspend', 'delete'], true)) {
+            \App\Core\Flash::set('إجراء جماعي غير معروف.', 'danger');
+            $this->redirect('/admin/users');
+        }
+
+        // الحارس حسب نوع العملية: الحذف يتطلب users.delete، والباقي users.edit.
+        if ($action === 'delete') {
+            Auth::enforce('users.delete');
+        } else {
+            Auth::enforce('users.edit');
+        }
+
+        $ids = $_POST['ids'] ?? [];
+        if (is_string($ids)) {
+            $ids = explode(',', $ids);
+        }
+        if (!is_array($ids)) {
+            $ids = [];
+        }
+        $ids = array_values(array_unique(array_filter(array_map('intval', $ids), fn($v) => $v > 0)));
+        if ($ids === []) {
+            \App\Core\Flash::set('لم يتم اختيار أي مستخدم.', 'warning');
+            $this->redirect('/admin/users');
+        }
+
+        $userModel = new \App\Models\User();
+        $selfId = (int)\App\Core\Auth::id();
+        $done = 0;
+        $failed = 0;
+        $skipped = [];
+
+        foreach ($ids as $id) {
+            try {
+                if ($id === $selfId) {
+                    $skipped[] = 'حسابك الحالي';
+                    continue;
+                }
+
+                $before = $userModel->findById($id);
+                if (!$before) {
+                    $skipped[] = 'مستخدم غير موجود (' . $id . ')';
+                    continue;
+                }
+
+                // حماية آخر مدير نظام نشط من التعليق أو الحذف.
+                if (in_array($action, ['suspend', 'delete'], true) && $userModel->isLastActiveAdmin($id)) {
+                    $skipped[] = 'آخر مدير نظام نشط';
+                    \App\Core\Audit::log('LAST_ADMIN_PROTECTED', $id, 'users', [
+                        'reason' => 'bulk_' . $action,
+                        'actor_id' => $selfId,
+                    ]);
+                    continue;
+                }
+
+                if ($action === 'delete') {
+                    $refs = $this->userReferenceCounts($id);
+                    if ($refs['evaluations'] > 0 || $refs['batches'] > 0) {
+                        $skipped[] = 'مرتبط بسجلات (' . $refs['evaluations'] . ' تقييم / ' . $refs['batches'] . ' دفعة)';
+                        \App\Core\Audit::log('USER_DELETE_BLOCKED_REFERENCES', $id, 'users', [
+                            'evaluations_count' => $refs['evaluations'],
+                            'import_batches_count' => $refs['batches'],
+                            'actor_id' => $selfId,
+                            'via' => 'bulk',
+                        ]);
+                        continue;
+                    }
+                    if ($userModel->deleteUser($id)) {
+                        \App\Core\Audit::log('USER_DELETE', $id, 'users', ['username' => $before->username, 'via' => 'bulk']);
+                        $done++;
+                    } else {
+                        $failed++;
+                    }
+                    continue;
+                }
+
+                $targetStatus = $action === 'activate' ? 'active' : 'suspended';
+                if ($userModel->setStatus($id, $targetStatus)) {
+                    \App\Core\Audit::log($targetStatus === 'active' ? 'USER_ACTIVATED' : 'USER_SUSPENDED', $id, 'users', [
+                        'old' => ['status' => $before->status],
+                        'new' => ['status' => $targetStatus],
+                        'via' => 'bulk',
+                    ]);
+                    $done++;
+                } else {
+                    $failed++;
+                }
+            } catch (\Exception $e) {
+                $failed++;
+                error_log('bulkAction(users) فشل للمستخدم ' . $id . ': ' . $e->getMessage());
+            }
+        }
+
+        $label = ['activate' => 'تفعيل', 'suspend' => 'تعليق', 'delete' => 'حذف'][$action];
+        \App\Core\Audit::log('BULK_USER_ACTION', null, 'users', [
+            'action' => $action,
+            'requested' => count($ids),
+            'done' => $done,
+            'failed' => $failed,
+            'skipped' => count($skipped),
+            'actor_id' => $selfId,
+        ]);
+
+        $message = sprintf('تم %s %d مستخدمًا بنجاح', $label, $done);
+        if ($failed > 0) {
+            $message .= sprintf('، وفشل %d', $failed);
+        }
+        if ($skipped !== []) {
+            $message .= '. تم التخطي: ' . implode('، ', array_slice($skipped, 0, 5));
+            if (count($skipped) > 5) {
+                $message .= ' و' . (count($skipped) - 5) . ' أخرى';
+            }
+        }
+        $message .= '.';
+        \App\Core\Flash::set($message, $failed > 0 ? 'warning' : 'success');
+
+        if ($action !== 'activate') {
+            $this->warnIfSingleActiveAdmin();
+        }
+
+        $this->redirect('/admin/users');
+    }
+
+    /**
+     * عدد السجلات المرتبطة التي تمنع حذف المستخدم (بوابة البند 12-b، مشتركة مع الحذف الفردي).
+     * @return array{evaluations:int, batches:int}
+     */
+    private function userReferenceCounts(int $id): array {
+        // placeholders منفصلة عمدًا: PDO بوضع EMULATE_PREPARES=false لا يقبل تكرار الاسم.
+        $dbGate = \App\Core\Database::getInstance();
+        $dbGate->query("SELECT
+                            (SELECT COUNT(*) FROM evaluations WHERE created_by_user_id = :id1) AS evals,
+                            (SELECT COUNT(*) FROM evaluation_import_batches WHERE uploaded_by_user_id = :id2) AS batches");
+        $dbGate->bind(':id1', $id);
+        $dbGate->bind(':id2', $id);
+        $refs = $dbGate->fetch();
+        return [
+            'evaluations' => (int)($refs->evals ?? 0),
+            'batches' => (int)($refs->batches ?? 0),
+        ];
+    }
+
+    /**
      * بند 3: تنبيه المشرفين عند هبوط عدد مدراء النظام النشطين إلى واحد.
      */
     private function warnIfSingleActiveAdmin() {
@@ -548,4 +701,3 @@ public function resetPassword() {
         }
     }
 }
-

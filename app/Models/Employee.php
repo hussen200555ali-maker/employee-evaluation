@@ -247,6 +247,23 @@ class Employee extends Model {
         $this->db->bind(':id', $id);
         return $this->db->execute();
     }
+
+    /**
+     * CD-014 / OOS-5: تعيين حالة نشاط موظف صراحةً للعمليات الجماعية.
+     * لا تكتب شيئًا إن كانت الحالة مطابقة (تفادي تدقيق زائف).
+     *
+     * @param int $employeeId
+     * @param bool $active
+     * @return bool
+     */
+    public function setActiveStatus($employeeId, bool $active) {
+        $val = $active ? 1 : 0;
+        $this->db->query('UPDATE employees SET is_active = :v1 WHERE id = :id AND is_active <> :v2');
+        $this->db->bind(':v1', $val);
+        $this->db->bind(':id', (int)$employeeId);
+        $this->db->bind(':v2', $val);
+        return $this->db->execute();
+    }
  /**
      * ==================================================
      *           ===>  ط§ظ„ط¯ط§ظ„ط© ط§ظ„ط¬ط¯ظٹط¯ط© ظ‡ظ†ط§  <===
