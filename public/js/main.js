@@ -1067,72 +1067,53 @@ if (addEmployeeForm) {
     const templateSelect = document.getElementById('template_id');
     const saveOnlyBtn = addEmployeeForm.querySelector('button[value="save"]');
 
+    // CD-043-PHASE1-TEMPLATE-PICKER — معزول داخل هذه الشاشة فقط.
+    const templatePickerContainer = document.getElementById('template-picker-container');
+    const templatePicker = templatePickerContainer && window.TemplatePicker ? window.TemplatePicker : null;
+    let evaluationModeEnabled = false;
+
     // 1. التعامل مع زر "حفظ وبدء التقييم"
     if (btnSaveAndEvaluate) {
         btnSaveAndEvaluate.addEventListener('click', function() {
-            // إظهار قسم التقييم
+            evaluationModeEnabled = true;
             evaluationSection.style.display = 'block';
-           // ===>  أضف الكلاس الخاص بالتنسيق <===
-        submitAndEvaluateBtn.classList.add('btn-submit-form');
-            // إخفاء الأزرار القديمة
+            submitAndEvaluateBtn.classList.add('btn-submit-form');
             this.style.display = 'none';
             saveOnlyBtn.style.display = 'none';
-
-            // إظهار زر الإرسال الفعلي لعملية "حفظ وتقييم"
             submitAndEvaluateBtn.style.display = '';
             submitAndEvaluateBtn.classList.add('btn-save');
-            
-            // جعل حقول التقييم مطلوبة
+
             document.getElementById('evaluator_employee_id').required = true;
             document.getElementById('evaluation_date').required = true;
             if (templateSelect) templateSelect.required = true;
 
-            // جلب القوالب فوراً إذا كان المنصب محدداً
-            if (positionSelect && positionSelect.value) {
-                fetchTemplatesForPosition(positionSelect.value);
+            if (templatePicker && positionSelect && positionSelect.value) {
+                templatePicker.setPosition(positionSelect.value);
             }
         });
     }
 
-    // 2. جلب القوالب عند تغيير المنصب الوظيفي
+    // 2. تحديث المكوّن عند تغيير المنصب الوظيفي
     if (positionSelect) {
         positionSelect.addEventListener('change', function() {
-            const positionId = this.value;
-            fetchTemplatesForPosition(positionId);
+            if (templatePicker) templatePicker.setPosition(this.value);
         });
     }
 
-    // 3. دالة لجلب القوالب
-    async function fetchTemplatesForPosition(positionId) {
-        if (!templateSelect) return;
-        templateSelect.disabled = true;
-        if (!positionId) {
-            templateSelect.innerHTML = '<option value="">اختر المنصب الوظيفي أولاً...</option>';
-            return;
-        }
-        templateSelect.innerHTML = '<option value="">جاري التحميل...</option>';
-        
-        try {
-            const response = await fetch(`${APP_URL}/api/templates/by-position/${positionId}`);
-            const templates = await response.json();
-            
-            templateSelect.innerHTML = '';
-            if (templates.length > 0) {
-                templateSelect.innerHTML = '<option value="">-- اختر قالب التقييم --</option>';
-                templates.forEach(template => {
-                    const option = new Option(template.template_name, template.id);
-                    templateSelect.appendChild(option);
-                });
-                templateSelect.disabled = false;
-            } else {
-                templateSelect.innerHTML = '<option value="">لا توجد قوالب متاحة لهذا المنصب.</option>';
+    // 3. منع الإرسال بدون قالب عند "حفظ وبدء التقييم"
+    if (templatePicker) {
+        addEmployeeForm.addEventListener('submit', function(event) {
+            const active = document.activeElement;
+            const wantsSaveOnly = active && active.name === 'action' && active.value === 'save';
+            if (evaluationModeEnabled && !wantsSaveOnly && !templatePicker.validate()) {
+                event.preventDefault();
+                if (templatePickerContainer && templatePickerContainer.scrollIntoView) {
+                    templatePickerContainer.scrollIntoView({behavior:'smooth',block:'center'});
+                }
+                if (templateSelect && templateSelect.focus) templateSelect.focus();
             }
-        } catch (error) {
-            console.error('Error fetching templates:', error);
-            templateSelect.innerHTML = '<option value="">فشل تحميل القوالب.</option>';
-        }
+        });
     }
-
     // 4. إعادة استخدام منطق البحث عن الموظف (المُقيِّم)
     const evaluatorSearchInput = document.getElementById('evaluator_employee_search');
     const evaluatorIdInput = document.getElementById('evaluator_employee_id');

@@ -12,6 +12,7 @@ use App\Models\Department;
 use App\Core\Audit;
 use App\Core\Flash;
 use App\Models\Evaluation;
+use App\Models\Template;
 use App\Services\EmployeeReportService;
 use App\Services\ReportSnapshotService;
 
@@ -127,7 +128,8 @@ class EmployeeController extends Controller {
             'branches' => $branchModel->getAll(),
             'departments' => $departmentModel->getAll(),
             'managers' => $employeeModel->getAll(),
-            'positions' => $positionModel->getAll()
+            'positions' => $positionModel->getAll(),
+            'templatePickerData' => (new Template())->getActiveEmployeeTemplatesForPicker()
         ];
         $this->view('employees/create', $data);
     }
@@ -268,7 +270,7 @@ class EmployeeController extends Controller {
             'branches' => $branchModel->getAll(),
             'departments' => $departmentModel->getAll(),
             'managers' => $employeeModel->getAll(),
-            'positions' => $positionModel->getAll() // جلب المناصب
+            'positions' => $positionModel->getAll()
         ];
 
         $this->view('employees/edit', $data);

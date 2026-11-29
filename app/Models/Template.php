@@ -375,6 +375,22 @@ public function getTemplateWithStructure($id) {
         return $this->db->fetchAll();
     }
 
+    /**
+     * CD-043-PHASE1-TEMPLATE-PICKER — قراءة فقط لبيانات وصفية لقوالب تقييم الموظفين النشطة.
+     * الأنواع الأربعة المعتمدة فقط: employee, employee_in_course, employee_in_workshop, skill.
+     * تُغذّي المكوّن القابل للبحث في employees/create دون تعديل الـ API الحالي.
+     */
+    public function getActiveEmployeeTemplatesForPicker() {
+        $sql = "SELECT t.id, t.template_name, t.target_type, t.evaluation_mode,
+                       t.target_position_id, t.created_at,
+                       (SELECT COUNT(*) FROM evaluations e WHERE e.template_id = t.id) AS usage_count
+                FROM form_templates t
+                WHERE t.is_active = 1 AND t.target_type IN ('employee','employee_in_course','employee_in_workshop','skill')
+                ORDER BY t.template_name ASC";
+        $this->db->query($sql);
+        return $this->db->fetchAll();
+    }
+
        /**
      * يبحث عن قالب واحد بواسطة ID.
      * @param int $id

@@ -46,7 +46,7 @@
     </script>
 
     <!-- ملفات JavaScript الرئيسية (بدون تغيير) -->
-    <script src="<?php echo APP_URL; ?>/public/js/main.js"></script>
+    <script src="<?php echo APP_URL; ?>/public/js/main.js?v=1.1"></script>
     <script src="<?php echo APP_URL; ?>/public/js/print-logic.js"></script>
     <script src="<?php echo APP_URL; ?>/public/js/evaluation-creator.js"></script>
     <script src="<?php echo APP_URL; ?>/public/js/sidebar.js"></script>

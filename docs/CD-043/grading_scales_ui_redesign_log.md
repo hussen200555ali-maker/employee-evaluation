@@ -1,0 +1,408 @@
+# CD-043 — Grading Scales UI Redesign Log
+
+**المرجع:** `DIR-GRADING-SCALES-UI-REDESIGN-V1.0`
+**التاريخ:** 2026-11-24
+**الحالة:** منفّذ — بانتظار المراجعة (بدون commit / push)
+**النطاق:** طبقة العرض فقط: HTML/CSS/JS — لا تغيير في Controller / Model / Routes / DB.
+
+---
+
+## 1) الملفات
+
+| النوع | الملف | الحالة |
+|---|---|---|
+| View | `app/Views/grading-scales/index.php` | معدَّل (الملف الوحيد المعدَّل) |
+| CSS | `public/css/grading-scales-ui.css` | جديد — بادئة `gs-` |
+| JS | `public/js/grading-scales-ui.js` | جديد — بادئة `gs-`، Vanilla JS |
+| Log | `docs/CD-043/grading_scales_ui_redesign_log.md` | جديد |
+| Backup | `docs/CD-043/backups/2026-11-24_grading_scales_ui/` | نسخة قبل + بصمات + لقطات (مستبعدة من Git عبر `.gitignore`) |
+
+> لم يُعدَّل `header.php` أو `footer.php`: رابط CSS/JS يُحقن من داخل الـ view كما في `templates/index.php`.
+
+---
+
+## 2) البصمات (SHA256)
+
+| الملف | قبل | بعد |
+|---|---|---|
+| `app/Views/grading-scales/index.php` | `028f82ed431c39a9728130c65e02beb622126b8331b7295d733a9c0b148bd362` | `ab04d41dbabf7da5d2c8426cdfde1465d7df70f9a052643e408a02dc78cae1fa` |
+
+الملفات الكاملة:
+- `docs/CD-043/backups/2026-11-24_grading_scales_ui/SHA256SUMS-before.txt`
+- `docs/CD-043/backups/2026-11-24_grading_scales_ui/SHA256SUMS-after.txt`
+- النسخة الأصلية: `grading-scales_index.php.before`
+
+التراجع (rollback): إعادة نسخ `grading-scales_index.php.before` فوق الـ view وحذف ملفي `gs-*`؛ لا توجد أي تغييرات في DB أو-backend تحتاج تراجعاً.
+
+---
+
+## 3) العقد الحساس — تحقق DOM حيّ
+
+| العنصر | النتيجة |
+|---|---|
+| أسماء الحقول `scale_name`, `grade_label`, `min_value`, `max_value`, `numeric_value`, `sort_order`, `is_active`, `id`, `_token` | موجودة كما هي (الإضافة + 5 نماذج تعديل + 5 نماذج حذف) |
+| `form="update-{id}"` | 7 حقول مرتبطة لكل معرّف (`active-{id}` موجود) |
+| `form="delete-{id}"` + `type="submit"` | موجود على زر الحذف |
+| `id="active-{id}"` | `active-1` … `active-5` |
+| `method=POST` / `action=/grading-scales` (إضافة وتعديل) | محفوظ حرفياً |
+| `method=POST` / `action=/grading-scales/delete` (حذف) | محفوظ حرفياً |
+| `onsubmit="return confirm(...)"` | **مُزال بالكامل** — عدد العناصر التي تحمل confirm = 0 |
+| `csrf_field()` | في كل النماذج الثلاثة أنواع |
+| `<meta name="csrf-token">` | موجود من `header.php` (لم يُمسّ) |
+
+---
+
+## 4) التحقق الوظيفي (UAT حيّ)
+
+### بحث / فلترة / ترتيب (Client-side)
+- البحث عن «ممتاز» → صف واحد ظاهر، العدّاد: `1 من 5 درجة`.
+-فلترة `inactive` → 0 صفوف + ظهور حالة «لا توجد نتائج مطابقة».
+- ترتيب حسب القيمة الرقمية → الترتيب: ممتاز / جيد جداً / جيد (5.00 / 4.00 / 3.00).
+
+### إضافة
+- أُضيف سلم اختبار مستقل: `سلم اختبار الواجهة` / `تجريبي UI` / `10.00–20.00` / قيمة `2.50`.
+- المعاينة الحية قبل الحفظ: `10.00 – 20.00` والشارة المشتقة `teal`.
+- النتيجة: رسالة **«تمت إضافة درجة التقدير.»** + ظهور الصف (id `update-21`).
+
+### تعديل
+- تعديل نفس السجل إلى: `تجريبي UI معدّل` / `11.00–21.00` / قيمة `2.60` عبر `form="update-21"` (POST `/grading-scales`, `_token` + `id`).
+- النتيجة: رسالة **«تم تحديث درجة التقدير.»** + انعكاس القيم في الجدول.
+
+### حذف عبر الـ Modal
+- فتح Modal من زر الحذف: الاسم والسلم معروضان، `aria-hidden="false"`، **لا نافذة `confirm()` أصلية** (فحص dialog = null).
+- إلغاء → إغلاق Modal بدون أي طلب.
+- تأكيد → استدعاء **واحد** لـ `form.submit()` على `delete-22`، طلب فعلي:
+  - `POST http://localhost/employee-evaluation/grading-scales/delete` → `302`
+  - الجسم: `_token=…&id=22`
+- النتيجة: رسالة **«تم حذف درجة التقدير.»** + اختفاء الصف.
+
+### الحالة النهائية
+- 5 صفوف أصلية، مجموعة واحدة `السلم الخماسي`، 10 نماذج (5 update + 5 delete) — **لا توجد صفوف اختبار متبقية**.
+- لا أخطاء Console على الصفحة.
+
+---
+
+## 5) اللقطات
+
+المجلد: `docs/CD-043/backups/2026-11-24_grading_scales_ui/screenshots/`
+
+| الملف | المحتوى |
+|---|---|
+| `before.png` | الواجهة القديمة قبل التعديل |
+| `after_overview.png` | الواجهة الجديدة بعد التعديل |
+| `after_final.png` | الحالة النهائية بعد CRUD (بدون صفوف اختبار) |
+| `after_delete_modal.png` | Modal الحذف مفتوحاً |
+
+---
+
+## 6) الاختبارات والانحدار
+
+- `php -l` على الـ view: نظيف. `node --check` على JS: نظيف.
+- `tests/runner.php`: `EXIT=255` بنفس الفشل المعروف تماماً
+  (`BulkEvaluationControllerTest 8/9`, `CD029CourseLinkingTest 2/3`, `CD037EvaluationLinkingTest 2/3`, `DescriptiveTemplatesTest 3/5`) — **لا انحدار**.
+- Smokes: `ExcelTemplateExportSmoke 12/12`, `ExcelWorkflowSmoke 5/5`, `ExcelImportValidationSmoke 4/4`, `EvaluationCalculatorSmoke 3/3`.
+
+---
+
+## 7) ملاحظة هندسية
+
+جدول `grading_scales` لا يحتوي عمود لون. ألوان الشارات مشتقة في JS من `numeric_value` ( مع fallback إلى `sort_order`) **للعرض فقط**؛ لا تُرسل ولا تُحفظ. لم يُمسّ أي ملف مرتبط بمنطق التقييم أو التقارير.
+
+---
+
+## 8) DIR-GRADING-SCALES-ALIAS-V1.0 — تثبيت الاسم المعروض
+
+**التاريخ:** 2026-11-24 | **الحالة:** منفّذ — بانتظار المراجعة (بدون commit / push)
+
+### الفكرة
+الاسم المخزَّن في DB والـ POST يبقى `السلم الخماسي` (لأن `EmployeeReportService` و`ReportExportService` و`Evaluation` تقرأه حرفياً)، بينما يُعرض للمستخدم الاسم الثابت `سلم التقديرات` في الواجهة فقط. لا إضافة لسلم جديد، ولا تغيير للاسم المخزَّن، ولا لمس لأي منطق backend.
+
+### الملفات (عرض فقط)
+- `app/Views/grading-scales/index.php` — ثابتان `$gsCanonicalName` / `$gsDisplayName`؛ حقول `scale_name` تحوّلت إلى hidden بالقيمة الأصلية؛ إزالة `gsScaleFilter`؛ نص «سلم التقديرات» في الهيدر/البطاقة/رأس المجموعة/الصفوف/الـ Modal؛ تحذير «آخر درجة» في الـ Modal.
+- `public/css/grading-scales-ui.css` — قواعد `.gs-locked`, `.gs-chip--locked`, `.gs-callout--warn` (بادئة `gs-` فقط).
+- `public/js/grading-scales-ui.js` — ثابتا الاسم، إزالة مراجع `scaleFilter`، إدخال الاسمين في `data-search`، عرض الاسم المعروض في الـ Modal، وإخفاء تحذير آخر درجة عندما يوجد أكثر من صف.
+- `docs/CD-043/grading_scales_ui_redesign_log.md` — هذا القسم (إلحاق فقط).
+
+### إثبات العقد
+- عدد حقول `input[name="scale_name"]` = 6 (1 إضافة + 5 تعديل)، **كلها `type=hidden`** وقيمتها `السلم الخماسي`.
+- النص المرئي «سلم التقديرات» ظهر 11 مرة، و«السلم الخماسي» **0 مرة** في DOM المرئي.
+- `gsScaleFilter` = غير موجود؛ `form="update-{id}"` و`form="delete-{id}"` و`id="active-1..5"` محفوظة؛ `onsubmit` يحمل `confirm` = 0.
+- مسارات POST محفوظة: `/grading-scales` و`/grading-scales/delete`.
+
+### UAT حيّ
+- البحث بـ «سلم التقديرات» → 5 صفوف؛ البحث بـ «السلم الخماسي» → 5 صفوف (توافق رجعي)؛ «ممتاز» → صف واحد.
+- إضافة/تعديل/حذف لصف مؤقت بعد فتح فجوة نطاق مؤقتة عبر تعديل «ضعيف» من الواجهة:
+  - الإضافة: الجسم الفعلي `...&scale_name=%D8%A7%D9%84%D8%B3%D9%84%D9%85+%D8%A7%D9%84%D8%AE%D9%85%D8%A7%D8%B3%D9%8A&grade_label=...` → 302 + «تمت إضافة درجة التقدير.».
+  - التعديل: نفس `scale_name`Canonical في الجسم + «تم تحديث درجة التقدير.».
+  - الحذف: Modal يعرض «السلم: سلم التقديرات»، إلغاء بلا طلب، تأكيد → استدعاء واحد `form.submit()` على `delete-24`، الجسم `_token=…&id=24` → 302 + «تم حذف درجة التقدير.».
+- الاستعادة: `max_value` لصف «ضعيف» عاد إلى `59.99` عبر الواجهة.
+
+### سلامة البيانات
+- بصمة `grading_scales` قبل/بعد UAT متطابقة: `7f5a64dee42901d38665e36fbeb1d5f47c5b60acc0a398b909b3764093925847`.
+- بصمة `report_snapshots` قبل/بعد متطابقة: `48dd7c02e2c6d1760d5e7d0a3bd23638e6cb98f58191de00cb51181081268632` — **لا تقرير قديم تغيّر**.
+- فتح تقرير مؤرشف `ER-00000001` وصفحات `/reports/create` و`/employees/profile/1` بلا أخطاء Console.
+
+### الاختبارات
+- `php -l` و`node --check`: نظيفان.
+- `tests/runner.php`: `EXIT=255`، **فرق صفر** مقابل خط الأساس (نفس الفشل الأربعة المعروف).
+- Smokes الأربعة: 12/12، 5/5، 4/4، 3/3.
+
+### اللقطات والنسخ الاحتياطي
+`docs/CD-043/backups/2026-11-24_grading_scales_alias/` — `before_alias.png`, `after_alias_overview.png`, `after_alias_delete_modal.png`, `after_alias_final.png`, `SHA256SUMS-before.txt`, `SHA256SUMS-after.txt`، ونسخ ما قبل التعديل للملفات الأربعة.
+
+**التراجع:** إعادة نسخ الملفات الأربعة من هذا المجلد؛ لا يوجد أي تغيير DB/backend يحتاج تراجعاً.
+
+---
+
+## 9) DIR-GRADING-SCALES-UX-HELPERS-V1.0 — مساعدات بديهية (بدون تأثير على النظام)
+
+**التاريخ:** 2026-11-24 | **الحالة:** منفّذ — بانتظار المراجعة (بدون commit / push)
+
+### المشكلة التي عالجها القسم
+المستخدم غيّر «ضعيف» إلى `50.00–59.99` في الخلايا ثم أضاف «راسب» `0.00–49.99` فظهر خطأ التداخل، لأن التحقق في `GradingScaleController::store()` / `GradingScale::hasOverlappingRange()` يقرأ **DB وقت الإضافة** لا الخلايا غير المحفوظة. بعد إعادة التحميل ضاعت التعديلات ورجع «ضعيف» إلى قيمته. المنطق سليم، لكن الواجهة لم تكن تشرح ترتيب العمليتين.
+
+### ما أُضيف (واجهة فقط)
+- **تنبيه التعديلات غير محفوظة:** شارة «تعديلات غير محفوظة» + تلوين الصف + تحويل نص زر الصف إلى «حفظ التعديلات» + شريط أعلى الجدول بعدّاد التعديلات وزر «حفظ كل التعديلات».
+- **معاينة تعارض حية:** أثناء كتابة نطاق الإضافة يُعرض فوراً اسم التقدير المتعارض ونطاقه المحفوظ مع التوجيه «احفظ تعديلاته أولاً ثم أعد الإضافة».
+- **منع الإضافة قبل الحفظ:** عند وجود تعديلات غير محفوظة أو تعارض مع نطاق محفوظ يُمنع الإرسال محلياً مع رسالة توضيحية — **صفر طلبات POST مرفوضة**.
+- **حفظ كل التعديلات:** يرسل نفس نماذج `update-{id}` عبر `fetch` بالعقد الأصلي (`_token`, `id`, `scale_name`Canonical, كل الحقول) ثم يعيد تحميل الصفحة عند نجاح الكل.
+- **إبطال كاش الأصول:** `?v=1.0` → `?v=1.2` للـ CSS والـ JS في الـ view فقط. بدون هذا كان المتصفح يخدم نسخة JS قديمة (12493 بايت) لا تحتوي المساعدات رغم تحديث الملف على القرص (20664 بايت).
+
+### ما لم يُلمس
+Controller / Model / Routes / DB / التقارير / قاعدة منع التداخل / أسماء الحقول / مسارات POST / `form="update-{id}"` و`form="delete-{id}"` و`id="active-{id}"`. الاسم المخزَّن `السلم الخماسي` والاسم المعروض `سلم التقديرات` كما هما.
+
+### إثبات UAT (قياسات فعلية)
+- تغيير `numeric_value` لصف «عالم» من `0.90` إلى `0.91`:
+  - `dirty=true`, الشارة ظاهرة, زر الصف = «حفظ التعديلات».
+  - الشريط: «لديك تعديل واحد غير محفوظ. احفظه أولاً قبل إضافة تقدير جديد.»
+  - تعبئة إضافة «راسب» `0.00–49.99` → المعاينة: «يتعارض مع: عالم (0.00 – 49.99) — احفظ تعديلاته أولاً ثم أعد الإضافة.»
+  - `requestSubmit()` → الرسالة «لا يمكن الإضافة الآن: لديك تعديلات غير محفوظة...» + **عدد POST = 0**.
+  - إعادة `0.90` وتفريغ حقول الإضافة → كل المؤشرات اختفت ولم يبقَ أي صف موسوم بالتعديل.
+- اختبار «حفظ كل التعديلات» بأمان: كُتب `عالم ` بمسافة زائدة (الخادم يستعمل `trim()` ويستبعد نفس الـ id من فحص التكرار/التداخل)، فنُفّذ طلب واحد:
+  - `POST /grading-scales` — `_token=…&id=25&scale_name=السلم الخماسي&grade_label=عالم &min_value=0.00&max_value=49.99&numeric_value=0.90&sort_order=0&is_active=on`
+  - بعد التحميل: `dirty=0`، الشريط مخفي، واسم الصف «عالم» بلا مسافة.
+- جسم الـ JS الذي وصل للمتصفح تحت `?v=1.2` يحتوي النصوص الجديدة فعلاً؛ صفر أخطاء Console.
+
+### سلامة البيانات (الوضع الحالي للمستخدم هو المرجع)
+- قاعدة البيانات قبل/after متطابقة: `4fe01a4d00c4f7f2266aac72afdf7f6df649c8dbeb465c2b3ad1e1d6c2209782` — **6 صفوف** منها `ضعيف 50.00–59.99` و`عالم 0.00–49.99 numeric=0.90 sort=0`. لم تُعد الصفوف إلى القيم القديمة.
+- `report_snapshots` قبل/after متطابقة: `48dd7c02e2c6d1760d5e7d0a3bd23638e6cb98f58191de00cb51181081268632` (24 تقريراً).
+- `php -l` و`node --check`: نظيفان.
+- `tests/runner.php`: `EXIT=255`، **فرق صفر** مقابل خط الأساس (نفس الفشل الأربعة المعروف).
+- Smokes الأربعة: 12/12، 5/5، 4/4، 3/3.
+
+### اللقطات والنسخ الاحتياطي
+`docs/CD-043/backups/2026-11-24_grading_scales_ux_helpers/` — `before_helpers.png`, `after_helpers_dirty_conflict.png`, `after_helpers_final.png`, `SHA256SUMS-before.txt`, `SHA256SUMS-after.txt`، بصمات DB قبل/بعد، ونسخ ما قبل التعديل للملفات الأربعة.
+
+**التراجع:** استعادة الملفات الأربعة من هذا المجلد (ويشمل إرجاع `?v=1.2` إلى `?v=1.0`)؛ لا يوجد أي تغيير DB/backend يحتاج تراجعاً.
+
+---
+
+## 10) DIR-GRADING-SCALES-HIDDEN-FIX-V1.0 — إخفاء مساعدات UX عند عدم الحدث
+
+**التاريخ:** 2026-11-24 | **الحالة:** منفّذ — بانتظار المراجعة (بدون commit / push)
+
+### المشكلة التي لاحظها المستخدم
+حقلان ورديان فارغان يظهران دائماً تحت «ترتيب العرض» في بطاقة الإضافة، رغم عدم وجود تعارض أو خطأ. المطلوب: يظهران فقط عند الحدث.
+
+### السبب الجذري
+المساعدات كُتبت بـ class اسمها `gs-hidden`، لكن CSS لم يعرّف هذه القاعدة إطلاقاً — أداة الإخفاء الوحيدة كانت `.gs-hide`. لذلك `display:none` لم يُطبَّق، وظهرت العناصر دائماً. القياس قبل الإصلاح:
+- `gsAddHint`: `display:block`، ارتفاع 20.7px.
+- `gsAddBlocked`: `display:block`، ارتفاع 20.7px.
+- `gsDirtyNotice`: `display:flex`، ارتفاع 132px.
+- شارات `data-role="dirty"` الست: `display:flex`.
+- تحذير «آخر درجة» في Modal: `display:block`.
+(`gsNoResults` كان سليماً لأنه يحمل `gs-hide` أيضاً.)
+
+كان الاختبار السابق يفحص وجود الـ class عبر `classList.contains` فقط، لا `getComputedStyle`، فمرّ خطأً. **الاختبار الآن يقيس الحساب المحسوب والارتفاع الفعلي.**
+
+### الإصلاح (سطر CSS واحد + إبطال كاش)
+- `public/css/grading-scales-ui.css`: أُضيف `.gs-hidden { display: none !important; }` بجوار `.gs-hide`. أصلح هذا العناصر الستة دفعة واحدة دون لمس JS أو الـ view markup.
+- `app/Views/grading-scales/index.php`: `?v=1.2` → `?v=1.3` للـ CSS والـ JS (ضروري وإلا يخدم المتصفح CSS القديماً).
+
+### إثبات ما بعد الإصلاح (قيم محسوبة فعلية)
+| العنصر | عند التحميل | عند تعديل «عالم» + محاولة إضافة «راسب» | بعد التراجع |
+|---|---|---|---|
+| `gsDirtyNotice` | `none` / 0px | `flex` / 132px | `none` / 0px |
+| `gsAddHint` | `none` / 0px | `block` / 63px | `none` / 0px |
+| `gsAddBlocked` | `none` / 0px | `block` / 84px | `none` / 0px |
+| شارة الصف | `none` | `flex` — «تعديلات غير محفوظة» لصف واحد فقط | `none` |
+| تحذير Modal (6 صفوف) | `none` / 0px | — | — |
+
+- جسم CSS الواصل تحت `?v=1.3` يحتوي القاعدة فعلاً؛ صفر أخطاء Console؛ **عدد POST أثناء المحاولة = 0**.
+- البحث/الفلاتر وتحذير آخر درجة تعمل كما كانت (تستخدم `gs-hide`).
+
+### سلامة البيانات والاختبارات
+- `grading_scales` قبل/بعد: `4fe01a4d00c4f7f2266aac72afdf7f6df649c8dbeb465c2b3ad1e1d6c2209782` — 6 صفوف، مطابق تماماً.
+- `report_snapshots` قبل/بعد: `48dd7c02e2c6d1760d5e7d0a3bd23638e6cb98f58191de00cb51181081268632` — 24 تقريراً، مطابق تماماً.
+- `php -l` و`node --check`: نظيفان.
+- `tests/runner.php`: `EXIT=255`، **فرق صفر** مقابل خط الأساس (نفس الفشل الأربعة المعروف).
+- Smokes الأربعة: 12/12، 5/5، 4/4، 3/3.
+
+### اللقطات والنسخ الاحتياطي
+`docs/CD-043/backups/2026-11-24_grading_scales_hidden_fix/` — `before_hidden_fix.png` (الحقلان الظاهران), `after_hidden_fix_triggered.png` (ظهور عند الحدث), `after_hidden_fix_clean.png` (الحالة النهائية)، `SHA256SUMS-before.txt`, `SHA256SUMS-after.txt`، ونسخ ما قبل التعديل للملفات الأربعة.
+
+**التراجع:** استعادة الملفات الأربعة من هذا المجلد (تشمل إرجاع `?v=1.3` إلى `?v=1.2`)؛ لا يوجد أي تغيير DB/backend يحتاج تراجعاً.
+
+---
+
+## 11) CD-043-EVAL-DOC-RESULT-V1.0 — «النتيجة النهائية والتقدير العام» في كل وثائق التقييم
+
+**التاريخ:** 2026-11-24 | **الحالة:** مكتمل ومُختبر (بدون commit / push)
+
+### المطلوب والتنفيذ
+- إظهار **النتيجة النهائية والتقدير العام** في كل وثائق التقييم، تحت «معايير التقييم» وفوق «بيانات القائم بالتقييم»، مع الحفاظ على الهوية الرسمية للوثيقة (Tajawal/Amiri، الكحلي والذهبي، الأقسام المرقّمة عربي-هندي).
+- الأنواع العادية (فردي/دورة رقمية/ورشة/مهاري): تعرض **النتيجة من 100 + التقدير العام + الدرجة الرقمية** إن وُجدت.
+- استثناء وحيد حسب اختيار المستخدم: `employee_in_course` + `descriptive` يعرض **التقدير العام فقط** (بطاقة مفردة).
+- تعبئة سطر «التقدير العام» الذي كان يظهر `—` في القوالب الوصفية بالتقدير المخزّن/المشتق بدلاً من تركه فارغاً.
+- النطاق: `evaluations/show`، `evaluations/print`، و`_document.php` المستخدم في مرفقات تقرير الموظف.
+
+### الملفات
+**جديدة (قراءة فقط، لا تكتب DB):**
+- `app/Views/evaluations/_result_data.php` — يقرأ `final_score` / `final_grade_label` / `final_grade_value`؛ يشتق التقدير من `GradingScale::getActive()` عند غياب الاسم (السلم الخماسي النشط) دون أي تعديل للبيانات.
+- `app/Views/evaluations/_result_block.php` — بطاقة النتيجة المشتركة مع ترقيم القسم ديناميكياً.
+- `app/Views/evaluations/_result_styles.php` — تنسيق البطاقة بنفس ألوان وخطوط الوثيقة الرسمية، مع `break-inside:avoid` للطباعة.
+
+**معدّلة:**
+- `app/Views/evaluations/show.php`، `app/Views/evaluations/print.php`، `app/Views/evaluations/_document.php`، `app/Views/employees/report.php`.
+- في `_document.php` استُخدم `require` (لا `require_once`) للجزأين المشتركين لأنه يُحمّل لكل مرفق داخل التقرير (تم التحقق: 5 و21 مرفقاً كلها حصلت على البطاقة).
+
+### ما لم يتغير
+Controller / Model / Routes / DB / منطق الحفظ / الصلاحيات / مخرجات التقرير المحفوظة — كلها كما كانت. لا توجد كتابة قاعدة بيانات، ولا طلبات POST جديدة، ولا تغيير في `report_snapshots`.
+
+### نتائج الفحص (DOM مباشر)
+| الحالة | القسم الجديد | المحتوى | سطر التقدير في الجدول |
+|---|---|---|---|
+| `show/588` رقمي | النتيجة النهائية والتقدير العام | `0.00 / 100`، `ضعيف`، `1.00` | لا يوجد أصلاً |
+| `print/588` رقمي | النتيجة النهائية والتقدير العام | `0.00 / 100`، `ضعيف`، `1.00` | لا يوجد أصلاً |
+| `show/590` وصفي | التقدير العام | `ممتاز` فقط | `قسم جديد (التقدير العام) —` ← **ممتاز** |
+| `print/590` وصفي | التقدير العام | `ممتاز` فقط | `قسم جديد (التقدير العام) ممتاز` |
+| تقرير 347 (5 مرفقات) | 5 بطاقات | 3 رقمية + 2 وصفية | كلها معبّأة |
+| تقرير 352 (21 مرفقاً) | 21 بطاقة | مختلطة رقمية/وصفية | كلها معبّأة |
+
+- ترتيب الأقسام في 588: بيانات الموظف → معايير التقييم → **النتيجة النهائية والتقدير العام** → ملاحظات ورأي المقيّم → بيانات القائم بالتقييم. وفي 590 نفس الترتيب مع عنوان «التقدير العام».
+- صفر أخطاء Console، صفر `Warning/Fatal/Notice` في HTML، **صفر POST** أثناء كل الزيارات.
+- ملاحظة تقنية: صفحة `/evaluations/print/{id}` تستدعي `window.print()` عند التحميل، لذا تعذّر التقاط لقطة شاشة مباشرة؛ تم التحقق من الـ DOM عبر جلب HTML الخادم نفسه عبر `fetch()` ثم إزالة `onload` فقط في نسخة العرض المؤقتة للّقطة — دون تعديل ملف الطباعة.
+
+### سلامة البيانات والاختبارات
+- `grading_scales` قبل/بعد: `4fe01a4d00c4f7f2266aac72afdf7f6df649c8dbeb465c2b3ad1e1d6c2209782` — 6 صفوف، **فرق صفر**.
+- `report_snapshots` قبل/بعد: `48dd7c02e2c6d1760d5e7d0a3bd23638e6cb98f58191de00cb51181081268632` — 24 تقريراً، **فرق صفر**.
+- `php -l` لجميع الملفات السبعة: نظيف.
+- `tests/runner.php`: `EXIT=255`، **فرق صفر** مقابل خط الأساس (نفس الفشل الأربعة المعروف: BulkEvaluationControllerTest 8/9، CD029CourseLinkingTest 2/3، CD037EvaluationLinkingTest 2/3، DescriptiveTemplatesTest 3/5).
+- Smokes: 12/12، 5/5، 4/4، 3/3 — كلها نجحت.
+
+### اللقطات والنسخ الاحتياطي
+`docs/CD-043/backups/2026-11-24_evaluation_documents_result_block/` — `SHA256SUMS-before.txt`, `SHA256SUMS-after.txt`، نسخ ما قبل التعديل، `grading_scales_before/after.txt`, `report_snapshots_before/after.txt`، و:
+- `before_numeric_show_588.png` / `after_numeric_show_588.png`
+- `before_descriptive_show_590.png` / `after_descriptive_show_590.png`
+- `after_numeric_print_588.png` / `after_descriptive_print_590.png` (نسخة عرض بلا `onload`)
+- `after_report_attachments_347.png`
+
+**التراجع:** استعادة الملفات الأربعة المعدّلة من مجلد النسخ الاحتياطي وحذف الملفات الثلاثة الجديدة؛ لا يوجد أي تغيير DB/backend يحتاج تراجعاً.
+
+---
+
+## 12) CD-043-EVAL-DOC-RESULT-V1.0-R2 — إزالة تكرار «التقدير العام» في النمط الوصفي
+
+**التاريخ:** 2026-11-24 | **الحالة:** مكتمل ومُختبر (بدون commit / push)
+
+### سبب التكرار والتصحيح
+في القسم 11 طُبّق طلبين معاً: تعبئة سطر «التقدير العام» داخل جدول المعايير، وإضافة بطاقة مستقلة. في نوع `employee_in_course` + `descriptive` نتج عن ذلك ظهور التقدير مرتين. بناءً على توجيه المستخدم «ابقى الاخير»، أصبح **الصف داخل الجدول مخفياً في هذا النوع فقط**، وتبقى البطاقة المستقلة هي العرض الوحيد للتقدير.
+
+### التعديل
+- `app/Views/evaluations/show.php`
+- `app/Views/evaluations/print.php`
+- `app/Views/evaluations/_document.php`
+
+أُضيف داخل حلقة صفوف المعايير:
+
+```php
+if ($descriptiveCourse && $sType === 'overall_grade') {
+    continue;
+}
+```
+
+- حُذف منطق تعبئة الصف القديم في هذه الملفات الثلاثة.
+- بقية الأنواع والقوالب لم تتغير؛ ملخّصات التقرير الرئيسية («التقدير العام للتقييمات المهارية/الفردية») بقيت كما هي.
+- لا تغيير في `report.php` أو الملفات المشتركة الثلاثة أو أي Controller/Model/Routes/DB.
+
+### التحقق
+| الحالة | قبل | بعد |
+|---|---|---|
+| `show/590` | صف في الجدول + بطاقة | بطاقة واحدة `ممتاز`، صفر صفوف `التقدير العام` داخل الجدول |
+| `print/590` | صف في الجدول + بطاقة | بطاقة واحدة `ممتاز`، صفر صفوف داخل الجدول |
+| `show/588` / `print/588` | بطاقة رقمية | بدون تغيير |
+| تقرير 347 (5 مرفقات) | مرفقات وصفية فيها صف مكرر | 5 بطاقات، صفر صفوف مكررة داخل مرفقات الوصفية |
+| تقرير 352 (21 مرفقاً) | مرفقات وصفية فيها صف مكرر | 21 بطاقة، صفر صفوف مكررة داخل مرفقات الوصفية |
+
+- صفر أخطاء Console، صفر `Warning/Fatal/Notice`، صفر POST.
+- `php -l` للملفات الثلاثة: نظيف.
+- `grading_scales` قبل/بعد: `4fe01a4d00c4f7f2266aac72afdf7f6df649c8dbeb465c2b3ad1e1d6c2209782` — فرق صفر.
+- `report_snapshots` قبل/بعد: `48dd7c02e2c6d1760d5e7d0a3bd23638e6cb98f58191de00cb51181081268632` — فرق صفر.
+- `tests/runner.php`: `EXIT=255`، فرق صفر مقابل خط الأساس.
+
+### اللقطات والنسخ الاحتياطي
+`docs/CD-043/backups/2026-11-24_descriptive_result_row_hide/` — `SHA256SUMS-before.txt`, `SHA256SUMS-after.txt`، نسخ ما قبل التعديل، بصمات DB، و`before_duplicate_show_590.png` / `after_single_show_590.png` / `before_duplicate_print_590.png` / `after_single_print_590.png` / `after_single_report_347.png`.
+
+**التراجع:** استعادة الملفات الثلاثة من مجلد النسخ الاحتياطي؛ لا يوجد تغيير DB/backend يحتاج تراجعاً.
+
+---
+
+## 13) CD-043-EMPLOYEE-CREATE-BUTTON-LABEL-V1.0 — إصلاح الزر الفارغ في «بدء تقييم فوري»
+
+**التاريخ:** 2026-11-29 | **الحالة:** مكتمل ومُختبر (بدون commit / push)
+
+### السبب
+الزر ذو المعرّف `submit-and-evaluate` في `app/Views/employees/create.php:181` كان مخفياً عمداً عبر `style="display:none"`، ويُظهره `public/js/main.js:1082` بعد الضغط على «حفظ وبدء التقييم». لكن عنصر الزر كان **فارغاً** (بلا نص ولا أيقونة)، فظهر بعد الإظهار كزر أخضر صغير `50×24px` بلا عنوان.
+
+### التعديل الوحيد
+`app/Views/employees/create.php` — أُضيف داخل الزر المخفي:
+
+```php
+<i class="fas fa-save"></i> تأكيد الحفظ وبدء التقييم
+```
+
+بقي `id` و`name="action"` و`value="save_and_evaluate"` و`style="display:none"` كما هي. لم يُعدّل `main.js` ولا أي CSS ولا Controller/Model/Routes/DB.
+
+### التحقق
+- قبل الضغط: الزر `display:none`، الزر «حفظ وبدء التقييم» ظاهر.
+- بعد الضغط: قسم «بدء تقييم فوري» `display:block`، والزر المخفي سابقاً أصبح `display:inline-flex` بالنص «تأكيد الحفظ وبدء التقييم» وأيقونة حفظ.
+- صفر أخطاء Console، صفر تحذيرات PHP في HTML، صفر POST أثناء الفحص.
+- `php -l` للملف: نظيف.
+- `grading_scales` و`report_snapshots` قبل/بعد: بصمتان مطابقتان، فرق صفر.
+- `tests/runner.php`: `EXIT=255`، فرق صفر مقابل خط الأساس.
+
+### اللقطات والنسخ الاحتياطي
+`docs/CD-043/backups/2026-11-29_employee_create_hidden_button_label/` — `SHA256SUMS-before.txt`, `SHA256SUMS-after.txt`, نسخة ما قبل التعديل، بصمات DB، و`before_empty_hidden_button.png` / `after_labeled_hidden_button.png`.
+
+**التراجع:** استعادة `app/Views/employees/create.php` من مجلد النسخ الاحتياطي؛ لا يوجد تغيير DB/backend يحتاج تراجعاً.
+
+---
+
+## 14) CD-043-PHASE1-SEARCHABLE-TEMPLATE-PICKER — مكوّن اختيار قالب قابل للبحث في `employees/create`
+
+**التاريخ:** 2026-11-30 | **الحالة:** منفّذ محلياً على UAT، بانتظار المراجعة (لا commit / push).
+
+### التصحيح المعتمد (تحديد النطاق)
+بناءً على توجيه إداري لاحق، لا يقتصر المكوّن على النوع `employee`؛ بل يعرض **الأنواع الأربعة** لتقييم الموظفين فقط: `employee`, `employee_in_course`, `employee_in_workshop`, `skill`. الأنواع القديمة (`unit`, `admin`, `course`, `workshop`) مستبعدة صراحةً من استعلام القراءة.
+
+### التغييرات
+- `app/Models/Template.php`: دالة قراءة فقط `getActiveEmployeeTemplatesForPicker()` مع `WHERE is_active = 1 AND target_type IN ('employee','employee_in_course','employee_in_workshop','skill')`؛ تُضيف `usage_count` و`created_at` و`target_position_id`. لم يُلمس `/api/templates/by-position/:position_id` ولا `Template::findByPosition()`.
+- `app/Controllers/EmployeeController.php`: تمرير `templatePickerData` داخل `create()` فقط؛ أُزيل السطر الذي أُضيف سهواً داخل `edit()`.
+- `app/Views/employees/create.php`: استبدال `<select name="template_id">` بـ `<input type="hidden" name="template_id">` مع واجهة مكوّن (بحث فوري، ترتيب أبجدي/الأحدث/الأكثر استخداماً، تجميع حسب النوع). الأصول (`template-picker.css`, `template-picker.js`) محمّلة داخل هذا العرض فقط، لا في `footer.php`. أُضيف `overflow:visible` على `.eval-section` لمنع قصّ اللوحة.
+- `public/js/template-picker.js` و`public/css/template-picker.css`: ملفان جديدان بـ Vanilla JS، يعرضان 4 مجموعات: فردي، دورة، ورشة، مهاري.
+- `public/js/main.js`: ربط معزول بوجود `#template-picker-container`، وإزالة منطق الـ fetch القديم، وتحقق من اختيار القالب قبل إرسال «حفظ وبدء التقييم». `footer.php`: `main.js?v=1.1` لكسر الكاش.
+- عقد POST محفوظ: حقل واحد باسم `template_id` من نوع hidden، يرسل نفس القيمة السابقة؛ لا تغيير في `EmployeeController::store()` ولا في أي Controller يستقبل POST.
+
+### التحقق
+- `php -l` للملفات PHP الأربعة و`node --check` للملفين JS: نظيف.
+- بيانات UAT: 29 قالباً نشطاً بالتوزيع 19 / 6 / 3 / 1 للأنواع الأربعة، وكلها `target_position_id = NULL`؛ الأنواع القديمة غير موجودة بين النشطة.
+- اللوحة: 4 عناوين مجموعات «فردي، دورة، ورشة، مهاري» بعدد 19/6/3/1؛ البحث «سنوي» → نتيجة واحدة؛ «الأحدث» → `PREVDUP UI 015756`؛ «الأكثر استخداماً» → `التقييم السنوي للموظف`.
+- اختيار قالب من مجموعة «مهاري» أعطى `hidden=458` و`FormData.template_id="458"`، مع حقل واحد بالاسم و`validate=true`؛ قبل الاختيار `prevented=true` ورسالة الخطأ ظاهرة، وبعده `prevented=false`.
+- صفر أخطاء Console، صفر POST أثناء الفحص، تخطيط 320px بلا تجاوز أفقي (`docWidth=310`) و`overflow=visible`.
+- `form_templates` / `grading_scales` / `report_snapshots` قبل/بعد: بصمات مطابقة، فرق صفر.
+- `tests/runner.php`: `EXIT=255`، فرق صفر مقابل خط الأساس المعروف.
+
+### اللقطات والنسخ الاحتياطي
+`docs/CD-043/backups/2026-11-30_phase1_searchable_template_picker/` — `SHA256SUMS-before.txt`, `SHA256SUMS-after.txt`, بصمات DB قبل/بعد، و`after_template_picker_search_open.png` / `after_template_picker_all_groups.png`.
+
+**التراجع:** استعادة الملفات الستة من مجلد النسخ الاحتياطي وحذف ملفي `template-picker.*`؛ لا يوجد تغيير DB/backend يحتاج تراجعاً.
