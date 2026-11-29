@@ -103,6 +103,7 @@
 @media print{ .page-actions{display:none;} .a4-container{padding:0; background:#fff;} .a4-page{box-shadow:none; border:none; width:auto;}}
 @media (max-width:700px){ .a4-page{width:96%;} .info-grid{grid-template-columns:1fr;} .evaluator-card{grid-template-columns:1fr;} .header-emblem{display:none;}}
 </style>
+<?php require_once APP_ROOT . '/app/Views/evaluations/_result_styles.php'; ?>
 
 <div class="page-actions">
   <div class="breadcrumb"><a href="<?php echo APP_URL; ?>/evaluations"><i class="fas fa-folder"></i> الملفات</a> <i class="fas fa-chevron-left" style="font-size:10px;"></i> <span>معاينة التقرير</span></div>
@@ -127,6 +128,8 @@
         return implode('', array_map(static fn(string $d): string => $digits[(int) $d] ?? $d, str_split((string) $n)));
     };
     $sectionNum = 0;
+    // CD-043-EVAL-DOC-RESULT-V1.0 — بيانات النتيجة التقييمية (قراءة فقط).
+    require_once APP_ROOT . '/app/Views/evaluations/_result_data.php';
   ?>
   <header class="doc-header">
     <div class="header-emblem"><i class="<?php echo $typeInfo[2]; ?>"></i></div>
@@ -199,6 +202,10 @@
                 $notes=$answer->notes ?? '';
                 $low=strtolower((string)$display); if($display!==null && (strpos($low,'ممتاز')!==false || $display==='طبق' || $display==='قرأ' || $display==='رفع' || $display==='إلتزم')) $cls='badge-excellent'; elseif($display!==null && (strpos($low,'جيد')!==false || $display==='96' || $display==='91')) $cls='badge-good'; elseif($display==='—' || $display===null) $cls='badge-na'; else $cls='badge-average';
               }
+              // CD-043-EVAL-DOC-RESULT-V1.0-R2 — النمط الوصفي يعرض التقدير في البطاقة المستقلة فقط؛ لا يظهر كصف داخل الجدول لتجنب التكرار.
+              if ($descriptiveCourse && $sType === 'overall_grade') {
+                continue;
+              }
             ?>
             <tr><td><?php echo htmlspecialchars($section['section_name']); ?></td><td class="<?php echo $isBadgeable ? '' : 'text-plain'; ?>"><?php if ($display === null || $display === ''): ?><span class="badge badge-na">—</span><?php elseif ($isBadgeable): ?><span class="badge <?php echo $cls; ?>"><?php echo htmlspecialchars($display); ?></span><?php else: ?><div class="cell-plain"><?php echo nl2br(htmlspecialchars($display)); ?></div><?php endif; ?></td><?php if (!$descriptiveCourse): ?><td><?php echo $notes ? nl2br(htmlspecialchars($notes)) : '<span style="color:#cbd5e1;">—</span>'; ?></td><?php endif; ?></tr>
           <?php endforeach; ?>
@@ -207,6 +214,9 @@
       </div>
       <?php endforeach; ?>
     </div>
+
+    <!-- CD-043-EVAL-DOC-RESULT-V1.0 — النتيجة النهائية والتقدير العام (الدورة الوصفية: التقدير فقط) -->
+    <?php require_once APP_ROOT . '/app/Views/evaluations/_result_block.php'; ?>
 
     <?php if (!empty($evaluation->notes)): ?>
     <div class="section">

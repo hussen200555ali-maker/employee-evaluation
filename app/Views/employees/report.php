@@ -87,6 +87,7 @@ $skillRecords = array_values(array_filter($records, fn($r) => $typeOf($r) === 's
 <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;900&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="<?= APP_URL ?>/public/libs/fontawesome/css/all.min.css">
 <?php require_once APP_ROOT . '/app/Views/evaluations/_document_styles.php'; ?>
+<?php require_once APP_ROOT . '/app/Views/evaluations/_result_styles.php'; ?>
 <style>
 /* === Page Background === */
 body { margin:0; padding:0; background:#e2e8f0; font-family:'Cairo',sans-serif; }
