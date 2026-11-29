@@ -512,3 +512,106 @@ if(!cd041_template){ msg='اختر القالب أولًا'; firstMissing=docume
 `docs/CD-043/backups/2026-11-30_phase3_bulk_create_picker/` — `SHA256SUMS-before.txt`، `SHA256SUMS-after.txt`، نسخة `before` للملفين، بصمات DB قبل/بعد، `uat-stdout.txt`، `tests_runner_after.txt`، ولقطتا `screenshots/phase3_bulk_picker_open.png` / `screenshots/phase3_bulk_matrix_selected.png`.
 
 **التراجع:** استعادة `app/Views/evaluations/bulk-create.php` و`docs/CD-043/grading_scales_ui_redesign_log.md` من مجلد النسخ الاحتياطي؛ لا يوجد تغيير DB/backend يحتاج تراجعاً.
+
+---
+
+## 17) EVAL-DIRECTORY-FILTERS-UX-V1.0 — تحسين بحث وفلاتر `evaluations`
+
+**التاريخ:** 2026-11-30 | **الحالة:** منفّذ ومُختبر حيّاً، ومتروك محلياً للمراجعة (بلا commit أو push).
+
+### النطاق والقرارات
+- ثلاثة ملفات فقط: `app/Models/Employee.php`، `app/Controllers/EvaluationController.php`، `app/Views/evaluations/index.php`، وإضافة هذا السجل.
+- لا route جديدة، لا تعديل على الأصول المشتركة، لا كتابة في DB، لا تغيير في منطق الحفظ أو أي وحدة أخرى.
+- AJAX عبر `fetch` إلى نفس رابط GET الحالي `/evaluations?...`، مع استبدال `#eval-directory-results` فقط و`history.pushState`/`popstate`. أي فشل أو غياب JS يعود إلى GET العادي الكامل.
+- الدوال المعدّلة في `Employee.php` حصرية لهذه الشاشة، ولم يُعثر على مستهلك آخر لها.
+
+### التغييرات
+- `app/Models/Employee.php`:
+  - أدوات داخلية بادئة `ef-`: `efNormalizeArabic`، `efArabicExpr`، `efTypeTargets`، `efEmployeeClauses`، `efEvaluationClauses`.
+  - البحث يشمل الاسم (بتطبيع الهمزات والتاء المربوطة)، الرقم الوظيفي، المنصب، الفرع، والقسم.
+  - شروط التقييم (النوع، القالب، التاريخان، الحالة، الدرجة من/إلى) تُوضع داخل `LEFT JOIN evaluations`؛ فتبقى الشاشة الافتراضية تعرض الموظفين بلا تقييم، وأي فلتر تقييمي يستبعد غير المطابق عبر `HAVING COUNT(eval.id) > 0`. `coverage=none` يبقى `HAVING COUNT(eval.id) = 0`.
+  - شارات الأنواع في العمود نفسه تستخدم نفس شروط التقييم، فتتغير مع الفلاتر مع العدد ومتوسط الأداء وآخر تقييم.
+  - ترتيب خادمي بمفتاح whitelist: `name`، `count`، `score`، `last_date`، مع اتجاه `ASC/DESC` افتراضي لكل مفتاح.
+  - العدّ الكامل في `getEmployeesWithEvaluationSummaryCount()` يطبّق نفس القواعد ليبقى الترقيم مطابقاً للصفوف المعروضة.
+- `app/Controllers/EvaluationController.php`: قراءة وتنظيف كل معاملات GET، تحديد `per_page` ضمن `[15,30,50]`، وتمرير `evaluationStatuses` بعدّها الفعلي لخيار الحالة.
+- `app/Views/evaluations/index.php`: فلاتر أساسية (بحث، فرع ← قسم، نوع ← قالب، عدد لكل صفحة) وفلاتر متقدمة (من/إلى، الحالة، التغطية، درجة من/إلى)، رقائق فلاتر قابلة للإزالة، أربع روابط ترتيب، عمود «آخر تقييم»، مؤشر تحميل ورسالة fallback، وCSS/JS مضمّنان ببادئة `ef-` فقط. معرّفا الفرع والقسم هما `ef_branch_id` / `ef_department_id` مع بقاء `name="branch_id"` / `name="department_id"`، لعزل الشاشة عن مستمع `main.js` العام دون تعديل الأصل المشترك. فلتر المقيّم مؤجل كما اتفقنا.
+
+### ملاحظة تشخيص أثناء العمل
+- أول تشغيل أعطى 93 لكل من `type` و`status` و`score` و`date_from` لأن `LEFT JOIN` احتفظ بالموظفين بلا صف تقييم مطابق؛ أُصلح بقاعدة `HAVING` أعلاه في الدالتين معاً.
+- كان سيناريو UAT يضيف `status=completed` فوق `type=course` ثم يتوقع 75؛ صُحّح السيناريو بإعادة ضبط الفلاتر قبل كل اختبار منفرد، وثبت أن التنفيذ نفسه سليم.
+- مستمع عام في `public/js/main.js` كان يتعرف على `branch_id`/`department_id` في أي صفحة ويستبدل خيارات القسم عبر `/api/departments/by-branch/...`؛ عُزل بتغيير معرّفات عناصر هذه الشاشة فقط، فبقي `apiDeptFetches=0` وحوفظ على `data-branch`. لم يُعدّل `main.js`.
+
+### التحقق (UAT حيّ)
+- `EF_INITIAL`: 93 موظفاً، 15 صفاً، النموذج `GET` إلى `/evaluations`، الفلاتر المتقدمة مخفية، 4 روابط ترتيب، وعمود «آخر تقييم» موجود.
+- `EF_SEARCH_AJAX`: كتابة `EMP-001` تدريجياً أنتجت رحلة `fetch` واحدة فقط (debounce)، وصفّاً واحداً، وتحديث الرابط ورقاقة البحث.
+- `EF_CHIP_REMOVE`: إزالة رقاقة البحث أعادت العدد 93 وصفر رقائق.
+- `EF_BRANCH_CASCADE`: الفرع `1` → 42 موظفاً، و5 أقسام محفوظة بسمة `data-branch="1"`، وصفر طلبات إلى API الأقسام العامة (`apiDeptFetches=0`).
+- `EF_TYPE_CASCADE`: النوع `course` → 52 موظفاً، قائمة القوالب انحصرت في مجموعة «دورة»، وشارات الصفوف كلها «دورة».
+- `EF_ADVANCED_OPEN`: اللوحة فُتحت و`aria-expanded="true"`.
+- `EF_STATUS`: `completed` → 75. `EF_COVERAGE_NONE`: 13 صفاً و13 شارة «لا توجد بيانات». `EF_SCORE`: `score_min=80` → 74. `EF_DATE`: `date_from=2026-01-01` → 80.
+- `EF_SORT_COUNT_SERVER`: `sort=count&dir=DESC` أعطى أول صف بـ 21 تقييماً مع تفعيل رابط «عدد التقييمات». `EF_SORT_NAME_SERVER`: `sort=name&dir=ASC` فعّل رابط «الموظف».
+- `EF_FALLBACK_GET`: `/evaluations?search=EMP-001` بGET عادي أعطى 1 وصفاً واحداً ورقاقة واحدة — fallback مؤكد.
+- `EF_POST_REQUESTS=[]`، `EF_CONSOLE_ERRORS=[]`؛ لا طلبات POST ولا أخطاء Console.
+- لقطتان: `screenshots/eval_filters_initial.png` و`screenshots/eval_filters_advanced_applied.png`، كلتاهما 1440×1000 (452658 و455346 بايت).
+
+### البصمات والاختبارات
+- `php -l` ناجح للملفات الثلاثة، و`node --check` ناجح للـ JS المضمّن المستخرج.
+- بصمات DB قبل/بعد متطابقة بفرق صفر: `employees=41243accb…f789fc`، `evaluations=a58ece84…8af60`، `form_templates=6cd13114…6a0a9`، `grading_scales=4fe01a4d…209782`، `report_snapshots=48dd7c02…68632`.
+- `tests/runner.php`: `EXIT=255`، ونتائج الفئات الأربع المعروفة كما هي (`BulkEvaluationControllerTest 8/9`، `CD029CourseLinkingTest 2/3`، `CD037EvaluationLinkingTest 2/3`، `DescriptiveTemplatesTest 3/5`) — فرق صفر مقابل خط الأساس.
+- `git status`: التعديلات المحلية في الملفات الثلاثة والسجل فقط؛ HEAD وremote لا يزالان `b47a2daa6341805c3075fd9fee11224522baa1cf`، بلا commit أو push.
+
+### النسخ الاحتياطي والتراجع
+`docs/CD-043/backups/2026-11-30_evaluations_filters_ux/` — `SHA256SUMS-before.txt`، `SHA256SUMS-after.txt`، نسخ `before`/`after` للملفات الأربعة، بصمات DB قبل/بعد، `uat-stdout.txt`، `tests_runner_after.txt`، واللقطتان داخل `screenshots/`.
+
+**التراجع:** استعادة الملفات الثلاثة من نسخ `before` في مجلد النسخ الاحتياطي وإزالة القسم 17 من السجل؛ لا يوجد تغيير DB يحتاج تراجعاً.
+
+## 18) EVAL-DIRECTORY-SORT-DROPDOWN-V1.0 — ترتيب شامل بدل فلتر الحالة
+
+**التاريخ:** 2026-11-30 | **الحالة:** منفّذ ومُختبر حيّاً، ومتروك محلياً للمراجعة (بلا commit أو push).
+
+### النطاق والقرارات
+- نفس الملفات الثلاثة فقط (`app/Models/Employee.php`، `app/Controllers/EvaluationController.php`، `app/Views/evaluations/index.php`) وإضافة هذا السجل. لا route جديدة، لا تعديل على الأصول المشتركة، لا كتابة في DB، لا تأثير على وحدات أخرى.
+- بناءً على طلب المستخدم، أُزيل فلتر «الحالة» من الواجهة لأن التقييمات المُنشأة حالياً كلها `completed`. الخلفية لا تزال تقرأ `status` من GET للتوافق مع روابط قديمة فقط، دون استعلام عدّ الحالات ودون رقاقة حالة.
+- روابط الترتيب في رأس الجدول بقيت كما طلب المستخدم، مع مزامنة ثنائية الاتجاه مع القائمة الجديدة.
+- مجلد نسخ احتياطي مستقل لهذه المرحلة: `docs/CD-043/backups/2026-11-30_evaluations_sort_dropdown/`، منفصل عن مجلد المرحلة السابقة `2026-11-30_evaluations_filters_ux/`.
+
+### التغييرات
+- `app/Views/evaluations/index.php`:
+  - أُزيل `$efStatusLabels`، و`<select name="status">`، ورقاقة «الحالة» من `efChips`، وشرط `status` من `efAdvancedActive` ومن مصفوفة `tracked` في JS.
+  - أُضيف `$efSortOptions` بـ12 خياراً: `last_date:DESC/ASC`، `name:ASC/DESC`، `count:DESC/ASC`، `score:DESC/ASC`، `branch_name:ASC`، `department_name:ASC`، `position_title:ASC`، `emp_code:ASC`. القيمة تحمل المفتاح والاتجاه معاً.
+  - حقل الاختيار `#efSortChoice` يغذّي hidden inputs باسمَي `sort` و`dir`، فيبقى نفس معاملات GET والـ AJAX/Fallback دون تغيير.
+  - لوحة «الفلاتر المتقدمة» تُفتح تلقائياً عند وجود `sort` في الرابط، وتُضاف رقاقة «الترتيب: …» قابلة للإزالة.
+  - `syncSortChoice()` تزامن القائمة مع أي رابط/تنقل AJAX، و`getElementById('efSortChoice')` يزامن الحقلَي المخفيين عند تغيير الاختيار. روابط الرأس تستخدم نفس قيم `$efSortDefaults` الموسّعة.
+- `app/Controllers/EvaluationController.php`: حذف استعلام `evaluationStatuses` ومفتاحه من `$data`، مع إبقاء سطر قراءة `status` للتوافق فقط.
+- `app/Models/Employee.php`: توسيع sort whitelist بـ`branch_name` و`department_name` و`position_title` و`emp_code`، وضبط `NULL` في نهاية الترتيب دائماً، أي أن غير المقيّمين لا يتصدرون نتائج `score:ASC` أو `last_date:ASC`.
+
+### ملاحظة تشخيص أثناء العمل
+- أول تشغيل بعد التوسيع أعاد «حدث خطأ غير متوقع» و`HAS_FORM=false`. السبب: `ERROR 1247 (42S22)` لأن MySQL لا يقبل استخدام alias داخل تعبير `ORDER BY ... IS NULL` (`average_score IS NULL`، `last_evaluation_date IS NULL`).
+- أُصلح بتكرار التعبير التجميعي: `AVG(eval.final_score) IS NULL ASC` و`MAX(eval.evaluation_date) IS NULL ASC`، واستُخدم التعبير التجميعي نفسه كعمود ترتيب. نجح `php -l` و`node --check`، ثم عاد `UAT_EXIT=0`.
+- تنبيه دلالي: `last_date:ASC` يعني «أقدم آخر تقييم» لا «أقدم أول تقييم». لذلك ظهر `5656432` (آخر تقييم 2026-02-01) أولاً، بينما `CD028-099` له تقييم قديم في 2022-11-20 لكن آخر تقييم له 2026-12-15. هذا متسق مع تسمية الخيار «الأقدم (آخر تقييم)».
+
+### التحقق (UAT حيّ)
+- `EF_INITIAL`: 93 موظفاً، 15 صفاً، النموذج `GET` إلى `/evaluations`، اللوحة المتقدمة مخفية، 4 روابط ترتيب، 12 خيار ترتيب، `statusSelect=false`، وعمود «آخر تقييم» موجود.
+- `EF_SEARCH_AJAX`: كتابة `EMP-001` تدريجياً أنتجت رحلة `fetch` واحدة، صفاً واحداً، ورقاقة بحث. `EF_CHIP_REMOVE` أعاد العدد 93 وصفر رقائق.
+- `EF_BRANCH_CASCADE`: الفرع `1` → 42، 5 أقسام بـ`data-branch="1"`، و`apiDeptFetches=0`. `EF_TYPE_CASCADE`: النوع `course` → 52، القوالب محصورة في «دورة».
+- `EF_ADVANCED_OPEN`: اللوحة فُتحت، `aria-expanded="true"`، ما زال `statusSelect=false`، و12 خياراً ظاهرة.
+- `EF_SORT_OLDEST`: `last_date:ASC` → 93، أول رمز `5656432`، و`dirHidden=ASC`.
+- `EF_SORT_ALPHA`: `name:ASC` → أول رمز `53443234`، رابط «الموظف» نشط، ورقاقة «الترتيب: أبجدياً (أ ← ي)».
+- `EF_SORT_MOST`: `count:DESC` → أول صف بـ21 تقييماً، رابط «عدد التقييمات» نشط، و`dirHidden=DESC`.
+- `EF_SORT_LINK_SYNC`: الضغط على رابط رأس الجدول `sort=name` حدّث القائمة إلى `name:ASC` والـ hidden `dir=ASC` مع بقاء الرابط النشط «الموظف» — مزامنة من الرابط إلى القائمة مؤكدة.
+- `EF_SORT_SCORE_ASC`: `score:ASC` → 15 صفاً وصفر شارة `na-badge-xs` في الصف الأول، أي أن `NULL` في النهاية.
+- باقي الفلاتر سليمة: `EF_COVERAGE_NONE` → 13، `EF_SCORE` (`score_min=80`) → 74، `EF_DATE` (`date_from=2026-01-01`) → 80.
+- Fallback وGET المباشر: `EF_SORT_COUNT_SERVER` أعطى 21 وفعّل رابط «عدد التقييمات» مع فتح اللوحة تلقائياً ومزامنة القائمة؛ `EF_SORT_NAME_SERVER` أعطى `53443234`؛ `EF_FALLBACK_GET?search=EMP-001` أعطى 1 وصفاً واحداً ورقاقة واحدة.
+- `EF_POST_REQUESTS=[]`، `EF_CONSOLE_ERRORS=[]`، و`UAT_EXIT=0` في تشغيلين متتاليين بعد الإصلاح.
+- لقطتان: `screenshots/eval_sort_dropdown_initial.png` و`screenshots/eval_sort_dropdown_applied.png`، كلتاهما 1440×1000 (452812 و453925 بايت).
+
+### البصمات والاختبارات
+- `php -l` ناجح للملفات الثلاثة، و`node --check` ناجح للـ JS المضمّن المستخرج.
+- بصمات DB قبل/بعد متطابقة بفرق صفر: `employees=41243accb…f789fc`، `evaluations=a58ece84…8af60`، `form_templates=6cd13114…6a0a9`، `grading_scales=4fe01a4d…209782`، `report_snapshots=48dd7c02…68632`.
+- `tests/runner.php`: `EXIT=255`، ونتائج الفئات الأربع المعروفة كما هي (`BulkEvaluationControllerTest 8/9`، `CD029CourseLinkingTest 2/3`، `CD037EvaluationLinkingTest 2/3`، `DescriptiveTemplatesTest 3/5`) — فرق صفر مقابل خط الأساس.
+- `git status`: التعديلات المحلية في الملفات الثلاثة والسجل فقط؛ HEAD وremote لا يزالان `b47a2daa6341805c3075fd9fee11224522baa1cf`، بلا commit أو push.
+
+### النسخ الاحتياطي والتراجع
+`docs/CD-043/backups/2026-11-30_evaluations_sort_dropdown/` — `SHA256SUMS-before.txt`، `SHA256SUMS-after.txt`، نسخ `before`/`after` للملفات الأربعة، بصمات DB قبل/بعد، `uat-stdout.txt`، `tests_runner_after.txt`، واللقطتان داخل `screenshots/`.
+
+**التراجع:** استعادة الملفات الثلاثة من نسخ `before` في هذا المجلد تعيد الواجهة إلى حالة المرحلة 17 (فلتر الحالة + 4 روابط ترتيب)؛ ثم يُزال القسم 18 من السجل. لا يوجد تغيير DB يحتاج تراجعاً.

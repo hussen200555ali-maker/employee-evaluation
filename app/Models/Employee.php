@@ -365,8 +365,125 @@ public function search($query, $limit = 10, $offset = 0) {
      * @param array $filters - ظ…طµظپظˆظپط© طھط­طھظˆظٹ ط¹ظ„ظ‰ ظپظ„ط§طھط± ط§ظ„ط¨ط­ط«
      * @return array
      */
+    /* =================================================================
+       CD-043-EF: أدوات فلاتر صفحة ملفات الأداء — محصورة في هذه الشاشة فقط.
+       ================================================================= */
+    private function efNormalizeArabic($value){
+        return str_replace(['أ','إ','آ','ة','ـ'], ['ا','ا','ا','ه',''], (string)$value);
+    }
+
+    private function efArabicExpr($column){
+        return "REPLACE(REPLACE(REPLACE(REPLACE($column,'أ','ا'),'إ','ا'),'آ','ا'),'ة','ه')";
+    }
+
+    private function efTypeTargets($type){
+        $map = [
+            'employee' => ['employee'],
+            'course'   => ['employee_in_course','course'],
+            'workshop' => ['employee_in_workshop','workshop'],
+            'skill'    => ['skill'],
+        ];
+        return isset($map[$type]) ? $map[$type] : [];
+    }
+
+    private function efEmployeeClauses($filters, $prefix){
+        $parts=[]; $params=[];
+
+        $search=$this->efNormalizeArabic(trim((string)($filters['search'] ?? '')));
+        if(function_exists('mb_substr')){ $search=mb_substr($search,0,100); } else { $search=substr($search,0,100); }
+        if($search!==''){
+            $like='%'.$search.'%';
+            $name=$this->efArabicExpr('e.full_name');
+            $pos=$this->efArabicExpr('p.title');
+            $branch=$this->efArabicExpr('b.name');
+            $dept=$this->efArabicExpr('d.name');
+            $parts[]="($name LIKE :{$prefix}_search_name OR e.emp_code LIKE :{$prefix}_search_code OR $pos LIKE :{$prefix}_search_pos OR $branch LIKE :{$prefix}_search_branch OR $dept LIKE :{$prefix}_search_dept)";
+            $params[":{$prefix}_search_name"]=$like;
+            $params[":{$prefix}_search_code"]=$like;
+            $params[":{$prefix}_search_pos"]=$like;
+            $params[":{$prefix}_search_branch"]=$like;
+            $params[":{$prefix}_search_dept"]=$like;
+        }
+
+        if(!empty($filters['branch_id']) && (int)$filters['branch_id']>0){
+            $parts[]="e.branch_id = :{$prefix}_branch";
+            $params[":{$prefix}_branch"]=(int)$filters['branch_id'];
+        }
+        if(!empty($filters['department_id']) && (int)$filters['department_id']>0){
+            $parts[]="e.department_id = :{$prefix}_dept";
+            $params[":{$prefix}_dept"]=(int)$filters['department_id'];
+        }
+
+        return [implode(' AND ', $parts), $params];
+    }
+
+    private function efEvaluationClauses($filters, $prefix, $evalAlias, $tplAlias, $inJoin){
+        $parts=[]; $params=[];
+
+        if(!empty($filters['date_from']) && preg_match('/^\d{4}-\d{2}-\d{2}$/',(string)$filters['date_from'])){
+            $parts[]="{$evalAlias}.evaluation_date >= :{$prefix}_date_from";
+            $params[":{$prefix}_date_from"]=(string)$filters['date_from'];
+        }
+        if(!empty($filters['date_to']) && preg_match('/^\d{4}-\d{2}-\d{2}$/',(string)$filters['date_to'])){
+            $parts[]="{$evalAlias}.evaluation_date <= :{$prefix}_date_to";
+            $params[":{$prefix}_date_to"]=(string)$filters['date_to'];
+        }
+
+        $allowedStatus=['draft','pending_review','approved','completed','archived','expired'];
+        if(!empty($filters['status']) && in_array($filters['status'],$allowedStatus,true)){
+            $parts[]="{$evalAlias}.status = :{$prefix}_status";
+            $params[":{$prefix}_status"]=(string)$filters['status'];
+        }
+
+        if(isset($filters['score_min']) && $filters['score_min']!=='' && is_numeric($filters['score_min'])){
+            $parts[]="{$evalAlias}.final_score >= :{$prefix}_score_min";
+            $params[":{$prefix}_score_min"]=(float)$filters['score_min'];
+        }
+        if(isset($filters['score_max']) && $filters['score_max']!=='' && is_numeric($filters['score_max'])){
+            $parts[]="{$evalAlias}.final_score <= :{$prefix}_score_max";
+            $params[":{$prefix}_score_max"]=(float)$filters['score_max'];
+        }
+
+        if(!empty($filters['template_id']) && (int)$filters['template_id']>0){
+            $parts[]="{$evalAlias}.template_id = :{$prefix}_template";
+            $params[":{$prefix}_template"]=(int)$filters['template_id'];
+        }
+
+        if(!empty($filters['type'])){
+            $targets=$this->efTypeTargets((string)$filters['type']);
+            if(!empty($targets)){
+                $ph=[];
+                foreach($targets as $i=>$target){
+                    $key=":{$prefix}_type_{$i}";
+                    $ph[]=$key;
+                    $params[$key]=$target;
+                }
+                if($inJoin){
+                    $parts[]="{$evalAlias}.template_id IN (SELECT id FROM form_templates WHERE target_type IN (".implode(',',$ph)."))";
+                }else{
+                    $parts[]="{$tplAlias}.target_type IN (".implode(',',$ph).")";
+                }
+            }
+        }
+
+        return [implode(' AND ', $parts), $params];
+    }
+
+    /**
+     * CD-043-EF: قائمة الموظفين مع ملخص تقييماتهم — فلاتر وترتيب خادمي.
+     */
     public function getEmployeesWithEvaluationSummary($filters = [], $page = 1, $perPage = 15) {
-        $sql = "SELECT 
+        list($empCond, $empParams) = $this->efEmployeeClauses($filters, 'm');
+        list($evalCond, $evalParams) = $this->efEvaluationClauses($filters, 'm', 'eval', null, true);
+        list($subCond, $subParams) = $this->efEvaluationClauses($filters, 's', 'ev2', 'ft2', false);
+
+        $evalJoin = " LEFT JOIN evaluations eval ON e.id = eval.evaluated_employee_id";
+        if ($evalCond !== '') { $evalJoin .= " AND " . $evalCond; }
+
+        $subWhere = " WHERE ev2.evaluated_employee_id = e.id";
+        if ($subCond !== '') { $subWhere .= " AND " . $subCond; }
+
+        $sql = "SELECT
                     e.id,
                     e.full_name,
                     e.emp_code,
@@ -389,104 +506,90 @@ public function search($query, $limit = 10, $offset = 0) {
                         )
                         FROM evaluations ev2
                         LEFT JOIN form_templates ft2 ON ft2.id = ev2.template_id
-                        WHERE ev2.evaluated_employee_id = e.id
+                        " . $subWhere . "
                     ) as eval_types
-                FROM 
-                    employees e
-                LEFT JOIN 
-                    positions p ON e.position_id = p.id
-                LEFT JOIN 
-                    branches b ON e.branch_id = b.id
-                LEFT JOIN 
-                    departments d ON e.department_id = d.id
-                LEFT JOIN 
-                    evaluations eval ON e.id = eval.evaluated_employee_id
-                WHERE 
-                    1=1"; 
+                FROM employees e
+                LEFT JOIN positions p ON e.position_id = p.id
+                LEFT JOIN branches b ON e.branch_id = b.id
+                LEFT JOIN departments d ON e.department_id = d.id
+                " . $evalJoin . "
+                WHERE 1=1" . ($empCond !== '' ? " AND " . $empCond : "") . "
+                GROUP BY e.id, e.full_name, e.emp_code, p.title, b.name, d.name";
 
-        $params = [];
+        // CD-043-EF: أي فلتر على التقييمات يستبعد الموظفين بلا تقييم مطابق،
+        // بينما تبقى شاشة بدون فلاتر تعرض الموظفين غير المقيّمين.
+        $coverage = (string)($filters['coverage'] ?? '');
+        if ($coverage === 'none') { $sql .= " HAVING COUNT(eval.id) = 0"; }
+        elseif ($coverage === 'has' || $evalCond !== '') { $sql .= " HAVING COUNT(eval.id) > 0"; }
 
-        // طھط·ط¨ظٹظ‚ ظپظ„طھط± ط§ظ„ط¨ط­ط«
-        if (!empty($filters['search'])) {
-            // â–¼â–¼â–¼ ط§ظ„طھط¹ط¯ظٹظ„ ط§ظ„ط±ط¦ظٹط³ظٹ ظ‡ظ†ط§ â–¼â–¼â–¼
-            // ط§ط³طھط®ط¯ط§ظ… ط£ط³ظ…ط§ط، ط¹ظ†ط§طµط± ظ†ط§ط¦ط¨ط© ظپط±ظٹط¯ط©: :search_name ظˆ :search_code
-            $sql .= " AND (e.full_name LIKE :search_name OR e.emp_code LIKE :search_code)";
-            // ط±ط¨ط· ظƒظ„ ط¹ظ†طµط± ظ†ط§ط¦ط¨ ط¨ظ‚ظٹظ…طھظ‡ ط§ظ„ط®ط§طµط© (ظˆظ‡ظٹ ظ†ظپط³ ظ‚ظٹظ…ط© ط§ظ„ط¨ط­ط«)
-            $params[':search_name'] = '%' . $filters['search'] . '%';
-            $params[':search_code'] = '%' . $filters['search'] . '%';
+        // CD-043-EF: ترتيب خادمي موسّع — نفس المفاتيح المستخدمة في واجهة «الترتيب»
+        // وروابط رأس الجدول. nulls تضع غير المقيّمين في النهاية دائماً.
+        $sortMap = [
+            'name'            => ['col' => 'e.full_name',          'dir' => 'ASC'],
+            'count'           => ['col' => 'evaluations_count',     'dir' => 'DESC'],
+            // MySQL لا يسمح باستخدام alias داخل تعبير ORDER BY ... IS NULL،
+            // لذلك نكرّر التعبير التجميعي هنا مع إبقاء الاسم المعروض في SELECT.
+            'score'           => ['col' => 'AVG(eval.final_score)',       'dir' => 'DESC', 'nulls' => 'AVG(eval.final_score) IS NULL ASC, '],
+            'last_date'       => ['col' => 'MAX(eval.evaluation_date)',  'dir' => 'DESC', 'nulls' => 'MAX(eval.evaluation_date) IS NULL ASC, '],
+            'branch_name'     => ['col' => 'b.name',                'dir' => 'ASC'],
+            'department_name' => ['col' => 'd.name',                'dir' => 'ASC'],
+            'position_title'  => ['col' => 'p.title',               'dir' => 'ASC'],
+            'emp_code'        => ['col' => 'e.emp_code',            'dir' => 'ASC'],
+        ];
+        $sort = (string)($filters['sort'] ?? '');
+        if (isset($sortMap[$sort])) {
+            $dir = strtoupper((string)($filters['dir'] ?? ''));
+            if ($dir !== 'ASC' && $dir !== 'DESC') { $dir = $sortMap[$sort]['dir']; }
+            $nulls = isset($sortMap[$sort]['nulls']) ? $sortMap[$sort]['nulls'] : '';
+            $sql .= " ORDER BY " . $nulls . $sortMap[$sort]['col'] . " " . $dir . ", e.id ASC";
+        } else {
+            $sql .= " ORDER BY MAX(eval.evaluation_date) IS NULL ASC, MAX(eval.evaluation_date) DESC, e.full_name ASC";
         }
-
-        // طھط·ط¨ظٹظ‚ ظپظ„طھط± ط§ظ„ظپط±ط¹
-        if (!empty($filters['branch_id'])) {
-            $sql .= " AND e.branch_id = :branch_id";
-            $params[':branch_id'] = (int)$filters['branch_id'];
-        }
-        
-        // طھط·ط¨ظٹظ‚ ظپظ„طھط± ط§ظ„ظ‚ط³ظ…
-        if (!empty($filters['department_id'])) {
-            $sql .= " AND e.department_id = :department_id";
-            $params[':department_id'] = (int)$filters['department_id'];
-        }
-
-        // CD-040.7: filter employees who participated in a specific template (course/workshop/skill)
-        if (!empty($filters['template_id'])) {
-            $sql .= " AND EXISTS (SELECT 1 FROM evaluations _e WHERE _e.evaluated_employee_id = e.id AND _e.template_id = :template_id)";
-            $params[':template_id'] = (int)$filters['template_id'];
-        }
-
-        $sql .= " GROUP BY e.id, e.full_name, e.emp_code, p.title, b.name, d.name";
-        $sql .= " ORDER BY last_evaluation_date DESC, e.full_name ASC";
 
         $offset = max(0, ($page - 1) * $perPage);
         $sql .= " LIMIT :limit OFFSET :offset";
 
+        $params = $empParams + $evalParams + $subParams;
         $this->db->query($sql);
-
-        // ط±ط¨ط· ط§ظ„ط¨ط§ط±ط§ظ…طھط±ط§طھ
-        foreach ($params as $key => $value) {
-            $this->db->bind($key, $value);
-        }
+        foreach ($params as $key => $value) { $this->db->bind($key, $value); }
         $this->db->bind(':limit', (int)$perPage);
         $this->db->bind(':offset', (int)$offset);
 
         return $this->db->fetchAll();
     }
 
+    /**
+     * CD-043-EF: العدّ الكامل بعد تطبيق نفس الفلاتر، للترقيم الصحيح.
+     */
     public function getEmployeesWithEvaluationSummaryCount($filters = []) {
-        $sql = "SELECT COUNT(DISTINCT e.id)
-                FROM employees e
-                LEFT JOIN evaluations eval ON e.id = eval.evaluated_employee_id
-                WHERE 1=1";
+        list($empCond, $empParams) = $this->efEmployeeClauses($filters, 'c');
+        list($evalCond, $evalParams) = $this->efEvaluationClauses($filters, 'c', 'eval', null, true);
 
-        $params = [];
+        $evalJoin = " LEFT JOIN evaluations eval ON e.id = eval.evaluated_employee_id";
+        if ($evalCond !== '') { $evalJoin .= " AND " . $evalCond; }
 
-        if (!empty($filters['search'])) {
-            $sql .= " AND (e.full_name LIKE :search_name OR e.emp_code LIKE :search_code)";
-            $params[':search_name'] = '%' . $filters['search'] . '%';
-            $params[':search_code'] = '%' . $filters['search'] . '%';
-        }
-        if (!empty($filters['branch_id'])) {
-            $sql .= " AND e.branch_id = :branch_id";
-            $params[':branch_id'] = (int)$filters['branch_id'];
-        }
-        if (!empty($filters['department_id'])) {
-            $sql .= " AND e.department_id = :department_id";
-            $params[':department_id'] = (int)$filters['department_id'];
-        }
+        $sql = "SELECT COUNT(*) FROM (
+                    SELECT e.id
+                    FROM employees e
+                    LEFT JOIN positions p ON e.position_id = p.id
+                    LEFT JOIN branches b ON e.branch_id = b.id
+                    LEFT JOIN departments d ON e.department_id = d.id
+                    " . $evalJoin . "
+                    WHERE 1=1" . ($empCond !== '' ? " AND " . $empCond : "") . "
+                    GROUP BY e.id";
 
-        // CD-040.7: filter employees who participated in a specific template
-        if (!empty($filters['template_id'])) {
-            $sql .= " AND EXISTS (SELECT 1 FROM evaluations _e WHERE _e.evaluated_employee_id = e.id AND _e.template_id = :template_id)";
-            $params[':template_id'] = (int)$filters['template_id'];
-        }
+        // نفس قاعدة الاستبعاد هنا حتى يطابق العددُ الصفوفَ المعروضة دائماً.
+        $coverage = (string)($filters['coverage'] ?? '');
+        if ($coverage === 'none') { $sql .= " HAVING COUNT(eval.id) = 0"; }
+        elseif ($coverage === 'has' || $evalCond !== '') { $sql .= " HAVING COUNT(eval.id) > 0"; }
+        $sql .= " ) AS ef_directory_count";
 
+        $params = $empParams + $evalParams;
         $this->db->query($sql);
-        foreach ($params as $key => $value) {
-            $this->db->bind($key, $value);
-        }
+        foreach ($params as $key => $value) { $this->db->bind($key, $value); }
         return (int)$this->db->fetchColumn();
     }
-  // ظپظٹ ظ…ظ„ظپ: app/Models/Employee.php
+// ظپظٹ ظ…ظ„ظپ: app/Models/Employee.php
 public function getEmployeesWithCompletedEvaluations() {
     $sql = "SELECT DISTINCT e.id, e.full_name, e.emp_code 
             FROM employees e

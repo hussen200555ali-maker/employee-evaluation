@@ -27,15 +27,27 @@ class EvaluationController extends Controller {
         $employeeModel = new Employee();
 
         // جلب الفلاتر من الرابط (GET request)
+        // CD-043-EF: كل الفلاتر تُقرأ من GET وتبقى قابلة للمشاركة في الرابط.
         $filters = [
-            'search' => $_GET['search'] ?? '',
-            'branch_id' => $_GET['branch_id'] ?? null,
-            'department_id' => $_GET['department_id'] ?? null,
-            'template_id' => $_GET['template_id'] ?? null,
+            'search'        => trim((string)($_GET['search'] ?? '')),
+            'branch_id'     => isset($_GET['branch_id']) ? (string)$_GET['branch_id'] : '',
+            'department_id' => isset($_GET['department_id']) ? (string)$_GET['department_id'] : '',
+            'type'          => (string)($_GET['type'] ?? ''),
+            'template_id'   => isset($_GET['template_id']) ? (string)$_GET['template_id'] : '',
+            'date_from'     => (string)($_GET['date_from'] ?? ''),
+            'date_to'       => (string)($_GET['date_to'] ?? ''),
+            // محجوز للتوافق مع روابط قديمة؛ الواجهة الآن تستخدم «الترتيب» بدلاً منه.
+            'status'        => (string)($_GET['status'] ?? ''),
+            'score_min'     => (string)($_GET['score_min'] ?? ''),
+            'score_max'     => (string)($_GET['score_max'] ?? ''),
+            'coverage'      => (string)($_GET['coverage'] ?? ''),
+            'sort'          => (string)($_GET['sort'] ?? ''),
+            'dir'           => (string)($_GET['dir'] ?? ''),
         ];
 
-        // الترقيم
-        $perPage = 15;
+        $perPage = (int)($_GET['per_page'] ?? 15);
+        if (!in_array($perPage, [15, 30, 50], true)) { $perPage = 15; }
+        $filters['per_page'] = $perPage;
         $currentPage = max(1, (int)($_GET['page'] ?? 1));
         $totalCount = $employeeModel->getEmployeesWithEvaluationSummaryCount($filters);
         $totalPages = max(1, (int)ceil($totalCount / $perPage));
@@ -60,6 +72,8 @@ class EvaluationController extends Controller {
                     GROUP BY t.id, t.template_name, t.target_type
                     ORDER BY FIELD(t.target_type,'employee','employee_in_course','employee_in_workshop','skill'), t.template_name");
         $templatesWithEvals = $db->fetchAll();
+
+        // CD-043-EF: لم يعد هناك فلتر حالة في الواجهة، لذا أُزيل استعلام عدّ الحالات.
 
         $data = [
             'pageTitle' => 'ملفات أداء الموظفين',
