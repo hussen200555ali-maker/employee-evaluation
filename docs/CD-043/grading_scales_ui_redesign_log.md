@@ -441,3 +441,74 @@ if ($descriptiveCourse && $sType === 'overall_grade') {
 `docs/CD-043/backups/2026-11-30_phase2_evaluations_create_picker/` — `SHA256SUMS-before.txt`, `SHA256SUMS-after.txt`, بصمات DB قبل/بعد، `tests_runner_after.txt`, ولقطتا `phase2_create_picker_open.png` / `phase2_edit_locked.png`.
 
 **التراجع:** استعادة الملفات الخمسة من مجلد النسخ الاحتياطي؛ لا يوجد تغيير DB/backend يحتاج تراجعاً. **`bulk-create.php` مؤجل بالكامل للمرحلة الثالثة.**
+
+---
+
+## 16) DIR-TEMPLATES-UI-REDESIGN-PHASE3-V1.0 — دمج المكوّن في `evaluations/bulk-create`
+
+**التاريخ:** 2026-11-30 | **الحالة:** منفّذ محلياً — بانتظار المراجعة النهائية (بدون commit / push).
+
+### القرارات المعتمدة
+- قالب واحد للدفعة كاملة؛ لا قالب لكل موظف. لذلك لا تغيير في عقد POST ولا في `cd041_buildPayload()`.
+- الكنترولر `BulkEvaluationController.php` غير ملموس؛ بيانات المكوّن تُجلب قراءةً من داخل العرض عبر `Template::getActiveEmployeeTemplatesForPicker()`.
+- إبراز التحقق يشير إلى زر المكوّن `template-picker-trigger` بدل القائمة المخفية.
+- التعديلات تبقى محلية للمراجعة؛ HEAD ما زال `4d97b7050e81e1fd1d77636d09314ffeb96ab754`.
+
+### التغييرات (ملف عرض واحد فقط)
+- `app/Views/evaluations/bulk-create.php`:
+  - أُضيف `use App\Models\Template;` و`$cd041_picker_templates = (new Template())->getActiveEmployeeTemplatesForPicker();` مع تعليق يوضّح أن الكنترولر محظور.
+  - بقي `<select id="cd041-template">` في DOM مخفياً بـ `style="display:none"` كحامل بيانات (Adapter)، وخياراته الآن من مصدر المكوّن النشط فقط مع `data-mode` / `data-target`، بلا سمة `name`.
+  - أُضيف `<input type="hidden" id="cd041-template-hidden">` بلا `name`، وواجهة المكوّن الكاملة (زر + بحث + ترتيب + قائمة + رسالة خطأ)، وتحميل `template-picker.css?v=1.1` / `template-picker.js?v=1.1` محلياً.
+  - سكربت الربط يستمع إلى `change` على الحقل المخفي، يضبط `<option>` المناسب في القائمة الحاملة، ثم يُطلق `change` على `#cd041-template` فيُشغّل المستمع القديم كما هو؛ لا لمس لـ `cd041_onTemplate`، `cd041_renderMatrix`، `cd041_buildPayload()` أو `cd041_saveAll()` عدا سطر الإبراز.
+  - `cd041_clearHighlight()` أصبح يشمل `.ts-trigger`، و`firstMissing` في `cd041_saveAll()` أصبح `document.getElementById('template-picker-trigger')`.
+- **لم يُلمس:** `BulkEvaluationController.php`، `cd041_buildPayload()`، منطق الحفظ، `template-picker.js`، `template-picker.css`، `main.js`، `evaluation-creator.js`، `ApiController.php`، وقاعدة البيانات.
+
+### مقتطفات الكود المنفَّذة
+```php
+use App\Models\Template;
+$cd041_picker_templates = (new Template())->getActiveEmployeeTemplatesForPicker();
+```
+```html
+<select id="cd041-template" class="cd041-sel" style="display:none">…</select>
+<input type="hidden" id="cd041-template-hidden">
+<div id="template-picker-container" class="ts-picker" data-ready="1">…</div>
+```
+```js
+hidden.addEventListener('change',function(){
+  var id=String(this.value||'');
+  if(!id){ carrier.value=''; carrier.dispatchEvent(new Event('change',{bubbles:true})); return; }
+  var tpl=findTemplate(id); if(!tpl) return;
+  var opt=null;
+  for(var i=0;i<carrier.options.length;i++){ if(String(carrier.options[i].value)===String(tpl.id)){ opt=carrier.options[i]; break; } }
+  if(!opt){ opt=document.createElement('option'); opt.value=String(tpl.id); carrier.appendChild(opt); }
+  opt.setAttribute('data-mode',tpl.evaluation_mode||'numeric');
+  opt.setAttribute('data-target',tpl.target_type||'employee');
+  opt.textContent=tpl.template_name;
+  carrier.value=String(tpl.id);
+  carrier.dispatchEvent(new Event('change',{bubbles:true}));
+});
+```
+```js
+if(!cd041_template){ msg='اختر القالب أولًا'; firstMissing=document.getElementById('template-picker-trigger'); }
+```
+
+### التحقق (UAT حيّ)
+- `PHASE3_INITIAL`: 29 قالباً في 4 مجموعات `فردي 19 · دورة 6 · ورشة 3 · مهاري 1`؛ القائمة الحاملة `display:none` وبلا `name`؛ الحقل الجسر بلا `name`؛ الزر غير معطّل؛ State ابتدائي فارغ.
+- `PHASE3_SEARCH`: البحث «سنوي» → نتيجة واحدة `التقييم السنوي للموظف`.
+- `PHASE3_SORTS`: أبجدي → `1 / التقييم السنوي للموظف`؛ الأحدث → `342 / PREVDUP UI 015756`؛ الأكثر استخداماً → `1 / التقييم السنوي للموظف`.
+- `PHASE3_VALIDATION_BEFORE`: `cd041_saveAll()` قبل الاختيار أعطى الرسالة «اختر القالب أولًا» مع إبراز الزر (حدود حمراء وظل أحمر).
+- `PHASE3_CHOOSE_2`: اختيار القالب 2 (وصفي / دورة) أعطى `hidden=2`، `carrierValue=2`، `data-mode=descriptive`، `data-target=employee_in_course`، `templateId=2`، 3 أعمدة، بطاقة البرنامج مفتوحة، ومحدد التقدير العام ظاهر.
+- `PHASE3_EMPLOYEES` / `PHASE3_MATRIX`: 3 موظفين (`EMP-UAT-00011`، `2EMP-UAT-00011`، `EMP-001`) في مصفوفة واحدة بـ 3 صفوف و11 عنواناً؛ النتائج مستقلة لكل `employee_id`؛ معاينة الحمولة `template_id=2` و`evaluations.length=3`.
+- `PHASE3_POST_CAPTURE`: اعتراض `fetch` على `/evaluations/bulk-save` أعطى `method=POST`، `X-Requested-With=XMLHttpRequest`، `Content-Type=application/json`، `_token` موجود، `template_id=2`، `evaluation_date=2026-11-30`، `context_id=0`، `context_type=general`، و3 كائنات في `evaluations` بالحقول `employee_id/results/final_grade_id/evaluator_notes`. **لم تُكتب بيانات فعلية.**
+- `PHASE3_TEMPLATE_SWITCH`: تغيير قالب الدفعة إلى 334 بعد إدخال البيانات أعطى `templateId=334`، `carrierValue=334`، بقاء 3 موظفين، وتصفير النتائج (`resultKeys=0`) وفق سلوك as-is.
+- صفر أخطاء Console (`PHASE3_CONSOLE_ERRORS=[]`)؛ لقطتان: `phase3_bulk_picker_open.png` و`phase3_bulk_matrix_selected.png`.
+- **تأكيد انحدار نهائي بعد الاعتماد:** `employees/create` — الزر معطّل حتى اختيار المنصب 6، ثم 29 قالباً، البحث «سنوي» → نتيجة واحدة، والاختيار أعطى `template_id=1`. `evaluations/create` — الزر يعمل، 29 قالباً، البحث «سنوي» → نتيجة واحدة، والاختيار أعطى `template_id_hidden=1` و`templateSelect=1`. صفر أخطاء Console في الشاشتين (`REG_CONSOLE_ERRORS=[]`)؛ الإثبات في `regression_final_stdout.txt`.
+- `php -l app\Views\evaluations\bulk-create.php` و`node --check public\js\template-picker.js`: ناجحان.
+- بصمات DB قبل/بعد متطابقة بفرق صفر: `form_templates=c45fa4bb…f9513`، `grading_scales=4fe01a4d…9782`، `report_snapshots=48dd7c02…8632`.
+- `tests/runner.php`: `EXIT=255`، ونتائج الفئات الأربع المعروفة كما هي (`BulkEvaluationControllerTest 8/9`، `CD029CourseLinkingTest 2/3`، `CD037EvaluationLinkingTest 2/3`، `DescriptiveTemplatesTest 3/5`) — فرق صفر مقابل خط الأساس.
+- `git status`: التعديلات المحلية في `bulk-create.php` والسجل فقط، بلا commit أو push، وHEAD لم يتحرك.
+
+### اللقطات والنسخ الاحتياطي
+`docs/CD-043/backups/2026-11-30_phase3_bulk_create_picker/` — `SHA256SUMS-before.txt`، `SHA256SUMS-after.txt`، نسخة `before` للملفين، بصمات DB قبل/بعد، `uat-stdout.txt`، `tests_runner_after.txt`، ولقطتا `screenshots/phase3_bulk_picker_open.png` / `screenshots/phase3_bulk_matrix_selected.png`.
+
+**التراجع:** استعادة `app/Views/evaluations/bulk-create.php` و`docs/CD-043/grading_scales_ui_redesign_log.md` من مجلد النسخ الاحتياطي؛ لا يوجد تغيير DB/backend يحتاج تراجعاً.

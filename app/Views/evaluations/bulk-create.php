@@ -1,8 +1,13 @@
 <?php
 use App\Core\Auth;
+use App\Models\Template;
 // CD-041: التقييم الجماعي — تصميم مصفوفة (Matrix) بديل كامل للإصدار السابق
 // عقد الإرسال: results مسطح حسب section_id — {score|text|grade_label, notes}
 require_once APP_ROOT . '/app/Views/layouts/header.php';
+
+// CD-043-PHASE3: الكنترولر محظور، لذا تُجلب بيانات المكوّن قراءةً فقط من هنا.
+// نفس مصدر المرحلتين 1 و2: الأنواع الأربعة النشطة فقط.
+$cd041_picker_templates = (new Template())->getActiveEmployeeTemplatesForPicker();
 
 $cd041_templates_json = json_encode($templates ?? [], JSON_UNESCAPED_UNICODE);
 $cd041_branches_json  = json_encode($branches ?? [], JSON_UNESCAPED_UNICODE);
@@ -230,14 +235,89 @@ $cd041_scales_json    = json_encode($gradingScales ?? [], JSON_UNESCAPED_UNICODE
 
     <!-- ============ Setup bar ============ -->
     <div class="cd041-card cd041-setup">
-        <div class="cd041-fld">
+        <div class="cd041-fld ts-field">
             <label>قالب التقييم</label>
-            <select id="cd041-template" class="cd041-sel">
+            <!-- CD-043-PHASE3: القائمة القديمة تبقى مخفية كحامل بيانات (Adapter) لمستمع cd041 دون تعديله. -->
+            <select id="cd041-template" class="cd041-sel" style="display:none">
                 <option value="">— اختر القالب —</option>
-                <?php foreach ($templates as $tpl): ?>
+                <?php foreach ($cd041_picker_templates as $tpl): ?>
                     <option value="<?= (int)$tpl->id ?>" data-mode="<?= htmlspecialchars($tpl->evaluation_mode ?? 'numeric', ENT_QUOTES) ?>" data-target="<?= htmlspecialchars($tpl->target_type ?? 'employee', ENT_QUOTES) ?>"><?= htmlspecialchars($tpl->template_name ?? '', ENT_QUOTES) ?></option>
                 <?php endforeach; ?>
             </select>
+            <input type="hidden" id="cd041-template-hidden">
+            <div id="template-picker-container" class="ts-picker" data-ready="1">
+                <button type="button" id="template-picker-trigger" class="ts-trigger" aria-haspopup="listbox" aria-expanded="false">
+                    <span id="template-picker-value">-- اختر قالب التقييم --</span>
+                    <i class="fas fa-chevron-down"></i>
+                </button>
+                <div id="template-picker-panel" class="ts-panel" hidden>
+                    <div class="ts-search-wrap">
+                        <i class="fas fa-search"></i>
+                        <input type="text" id="template-picker-search" class="ts-search" placeholder="ابحث باسم القالب..." autocomplete="off" aria-label="ابحث باسم القالب">
+                    </div>
+                    <div class="ts-sort" role="group" aria-label="ترتيب القوالب">
+                        <button type="button" class="ts-sort-btn is-active" data-sort="alpha">أبجدي</button>
+                        <button type="button" class="ts-sort-btn" data-sort="newest">الأحدث</button>
+                        <button type="button" class="ts-sort-btn" data-sort="popular">الأكثر استخداماً</button>
+                    </div>
+                    <div id="template-picker-list" class="ts-list" role="listbox" aria-label="قوالب التقييم"></div>
+                    <div id="template-picker-empty" class="ts-empty" hidden>لا توجد قوالب مطابقة.</div>
+                </div>
+                <div id="template-picker-error" class="ts-error" hidden>يرجى اختيار قالب التقييم.</div>
+            </div>
+
+            <!-- CD-043-PHASE3: أصول المكوّن محمّلة محلياً في هذه الشاشة فقط. -->
+            <link rel="stylesheet" href="<?= APP_URL ?>/public/css/template-picker.css?v=1.1">
+            <script type="application/json" id="template-picker-data"><?= json_encode($cd041_picker_templates, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?></script>
+            <script src="<?= APP_URL ?>/public/js/template-picker.js?v=1.1"></script>
+            <script>
+            (function(){
+              var dataNode=document.getElementById('template-picker-data');
+              var pickerData=[];
+              try{ pickerData=JSON.parse(dataNode&&dataNode.textContent?dataNode.textContent:'[]'); }catch(error){ pickerData=[]; }
+
+              function findTemplate(id){
+                for(var i=0;i<pickerData.length;i++){ if(String(pickerData[i].id)===String(id)) return pickerData[i]; }
+                return null;
+              }
+
+              // الجسر: المكوّن يكتب في hidden خاص بالربط، ونحن نملأ القائمة المخفية ونطلق change
+              // ليُشغَّل مستمع cd041-template الحالي كما هو — بدون لمس الحفظ أو الكنترولر.
+              var hidden=document.getElementById('cd041-template-hidden');
+              var carrier=document.getElementById('cd041-template');
+              if(hidden&&carrier){
+                hidden.addEventListener('change',function(){
+                  var id=String(this.value||'');
+                  if(!id){ carrier.value=''; carrier.dispatchEvent(new Event('change',{bubbles:true})); return; }
+                  var tpl=findTemplate(id);
+                  if(!tpl) return;
+                  var opt=null;
+                  for(var i=0;i<carrier.options.length;i++){
+                    if(String(carrier.options[i].value)===String(tpl.id)){ opt=carrier.options[i]; break; }
+                  }
+                  if(!opt){ opt=document.createElement('option'); opt.value=String(tpl.id); carrier.appendChild(opt); }
+                  opt.setAttribute('data-mode',tpl.evaluation_mode||'numeric');
+                  opt.setAttribute('data-target',tpl.target_type||'employee');
+                  opt.textContent=tpl.template_name;
+                  carrier.value=String(tpl.id);
+                  carrier.dispatchEvent(new Event('change',{bubbles:true}));
+                });
+              }
+
+              function boot(){
+                var root=document.getElementById('template-picker-container');
+                if(!root||!window.TemplatePicker) return;
+                window.TemplatePicker.init({
+                  root:root,
+                  hiddenInput:hidden,
+                  data:pickerData,
+                  requirePosition:false,
+                  locked:false
+                });
+              }
+              if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',boot); else boot();
+            })();
+            </script>
         </div>
         <div class="cd041-fld">
             <label>تاريخ التقييم</label>
@@ -495,7 +575,7 @@ function cd041_sticky(msg, kind, fixFn){
 }
 function cd041_dismissSticky(){ var el=document.getElementById('cd041-sticky'); if(el) el.className='cd041-sticky'; }
 function cd041_highlightField(el){ if(!el) return; el.style.borderColor='#dc2626'; el.style.boxShadow='0 0 0 3px rgba(220,38,38,.18)'; el.focus && el.focus(); }
-function cd041_clearHighlight(){ document.querySelectorAll('.cd041-sel,.cd041-inp').forEach(function(e){ e.style.borderColor=''; e.style.boxShadow=''; }); }
+function cd041_clearHighlight(){ document.querySelectorAll('.cd041-sel,.cd041-inp,.ts-trigger').forEach(function(e){ e.style.borderColor=''; e.style.boxShadow=''; }); }
 
 /* ===== template loading ===== */
 function cd041_targetToContext(tt){
@@ -1321,7 +1401,7 @@ function cd041_saveAll(){
     cd041_clearHighlight();
     cd041_dismissSticky();
     var firstMissing=null, msg='';
-    if(!cd041_template){ msg='اختر القالب أولًا'; firstMissing=document.getElementById('cd041-template'); }
+    if(!cd041_template){ msg='اختر القالب أولًا'; firstMissing=document.getElementById('template-picker-trigger'); }
     else if(!cd041_employees.length){ msg='أضف موظفين أولًا (ابحث أو ＋ إضافة)'; firstMissing=document.getElementById('cd041-emp-search'); }
     else if(!document.getElementById('cd041-date').value){ msg='اختر تاريخ التقييم'; firstMissing=document.getElementById('cd041-date'); }
     else if(!document.getElementById('cd041-evaluator').value.trim()){ msg='أدخل اسم المقيّم'; firstMissing=document.getElementById('cd041-evaluator'); }
