@@ -114,6 +114,9 @@ class EvaluationController extends Controller {
             // CD-040.3.1: سلالم التقديرات للبطاقة السفلية (final_grade_id) —
             // كانت مفقودة فظهرت القائمة فارغة في وضع الإنشاء
             'gradingScales'  => (new \App\Models\GradingScale())->getActive(),
+            // CD-043-PHASE2: نفس مصدر بيانات المكوّن القابل للبحث في شاشة الموظفين
+            // (الأنواع الأربعة المعتمدة فقط، قراءة فقط).
+            'templatePickerData' => (new Template())->getActiveEmployeeTemplatesForPicker(),
         ];
 
         $this->view('evaluations/create', $data);
@@ -368,6 +371,8 @@ class EvaluationController extends Controller {
             'branches'       => $branches,
             'evaluatorName'  => $evaluation->evaluator_name ?? ($evaluator->full_name ?? ''),
             'evaluatorTitle' => $evaluation->evaluator_title ?? ($evaluator->position_title ?? ''),
+            // CD-043-PHASE2: بيانات المكوّن القابل للبحث (وضع التعديل مقفل على القالب الحالي)
+            'templatePickerData' => (new Template())->getActiveEmployeeTemplatesForPicker(),
         ];
 
         // CD-040: render the SAME unified create.php view in edit mode

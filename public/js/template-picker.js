@@ -24,10 +24,13 @@
       hidden:options.hiddenInput,
       positionSelect:options.positionSelect||null,
       data:Array.isArray(options.data)?options.data:[],
+      requirePosition:options.requirePosition!==false,
+      locked:options.locked===true,
+      initialValue:String(options.hiddenInput.value||''),
       sort:'alpha',
       query:'',
       positionId:'',
-      selectedId:'',
+      selectedId:String(options.hiddenInput.value||''),
       filtered:[]
     };
     state.trigger=state.root.querySelector('#template-picker-trigger');
@@ -59,9 +62,14 @@
       state.positionSelect.addEventListener('change',function(){ setPosition(this.value); });
     }
     setPosition(state.positionSelect?state.positionSelect.value:'');
+    if(state.initialValue){
+      var initial=state.data.filter(function(template){ return String(template.id)===state.initialValue; })[0];
+      state.valueEl.textContent=initial?initial.template_name:String(state.initialValue);
+    }
   }
 
   function isAllowed(template){
+    if(!state.requirePosition) return true;
     var pid=template.target_position_id;
     return pid===null||pid===undefined||String(pid)===''||String(pid)===String(state.positionId);
   }
@@ -208,8 +216,8 @@
   function setPosition(positionId){
     if(!state) return;
     state.positionId=String(positionId||'');
-    var enabled=!!state.positionId;
-    state.trigger.disabled=!enabled;
+    var enabled=!state.requirePosition||!!state.positionId;
+    state.trigger.disabled=state.locked||!enabled;
     state.root.setAttribute('data-ready',enabled?'1':'0');
     if(!enabled){
       state.hidden.value='';
@@ -221,10 +229,10 @@
     var stillValid=state.selectedId&&state.data.some(function(template){
       return String(template.id)===String(state.selectedId)&&isAllowed(template);
     });
-    if(!stillValid){
+    if(!stillValid&&!(state.initialValue&&!state.requirePosition)){
       state.hidden.value='';
       state.selectedId='';
-      state.valueEl.textContent='-- اختر قالب التقييم --';
+      state.valueEl.textContent=state.requirePosition?'-- اختر قالب التقييم --':'-- اختر قالب التقييم --';
     }
     if(state.search){ state.search.value=''; }
     state.query='';

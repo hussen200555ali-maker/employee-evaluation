@@ -406,3 +406,38 @@ if ($descriptiveCourse && $sType === 'overall_grade') {
 `docs/CD-043/backups/2026-11-30_phase1_searchable_template_picker/` — `SHA256SUMS-before.txt`, `SHA256SUMS-after.txt`, بصمات DB قبل/بعد، و`after_template_picker_search_open.png` / `after_template_picker_all_groups.png`.
 
 **التراجع:** استعادة الملفات الستة من مجلد النسخ الاحتياطي وحذف ملفي `template-picker.*`؛ لا يوجد تغيير DB/backend يحتاج تراجعاً.
+
+---
+
+## 15) DIR-TEMPLATES-UI-REDESIGN-PHASE2-V1.0 — دمج المكوّن القابل للبحث في `evaluations/create`
+
+**التاريخ:** 2026-11-30 | **الحالة:** منفَّذ ومختبر محلياً، بانتظار اعتماد الإدارة (لا commit / لا push).
+
+### التحليل As-Is ونمط الربط
+تختلف `evaluations/create` عن `employees/create` في أن المستخدم يختار الموظف والمُقيِّم أولاً، ثم القالب، ثم سياق البرنامج (دورة/ورشة) والمعايير؛ ولا يوجد شرط «اختيار المنصب أولاً». عقد الحفظ هنا هو `<input type="hidden" name="template_id" id="template_id_hidden">` الذي يقرأه `EvaluationController::saveUnified()` مباشرة.
+
+اعتمدنا نمط **Adapter**: أبقينا `<select id="templateSelect" name="template_id_select">` في الـ DOM لكنه مخفي (`display:none`) ليظل حامل البيانات الذي تقرأه الدوال القديمة `cd040_onTemplate()` و`cd040_showPreview()` **دون تعديل أي سطر فيهما**. المكوّن الجديد يكتب المعرّف في `template_id_hidden` ويطلق حدث `change`؛ مستمع جديد في العرض يبني `<option>` واحداً بـ `data-mode` / `data-target` / الاسم من البيانات المحلية، ثم يستدعي `cd040_onTemplate(id)` كما هو.
+
+### التغييرات
+- `app/Controllers/EvaluationController.php`: تمرير `templatePickerData` من `(new Template())->getActiveEmployeeTemplatesForPicker()` داخل `create()` و`fill()` (وضع التعديل) فقط. `$templates` الأصلي بقي كما هو.
+- `app/Views/evaluations/create.php`: واجهة المكوّن (بحث + ترتيب أبجدي/الأحدث/الأكثر استخداماً + 4 مجموعات) مع JSON محلي وتحميل أصول محلي (`?v=1.1`)؛ القائمة القديمة مخفية كحامل بيانات؛ سكربت ربط يستمع إلى `change` على `template_id_hidden`. في وضع التعديل يظهر الزر معطّلاً على القالب الصحيح.
+- `public/js/template-picker.js`: خيار `requirePosition:false` يتجاوز فلتر المنصب دون تغيير الافتراضي `true` المستخدم في المرحلة 1؛ خيار `locked`؛ استعادة القيمة الابتدائية من الحقل المخفي واسم القالب عند التهيئة.
+- `public/css/template-picker.css`: قيم احتياطية نطاقية `var(--brand,#0d5e52)`، `var(--border,#e0e8e4)`، `var(--text,#1a2e2a)`، `var(--muted,#64748b)` لأن هذه الصفحة لا تعرّف المتغيرات؛ سلوك المرحلة 1 محفوظ لأن القيم العامة تتقدم عند وجودها.
+- **لم يُلمس:** `evaluation-creator.js`، `main.js`، `ApiController.php`، `/api/templates/by-position/...`، `bulk-create.php`، `EvaluationCalculator`، قاعدة البيانات، ولا منطق `cd040_onTemplate()` / `cd040_showPreview()`.
+
+### التحقق
+- `php -l` للكونترولر والعرض، و`node --check` لـ `template-picker.js` / `main.js` / `evaluation-creator.js`: نظيف.
+- واجهة الإنشاء: 29 قالباً في 4 مجموعات `فردي 19 · دورة 6 · ورشة 3 · مهاري 1`؛ البحث «سنوي» → نتيجة واحدة `التقييم السنوي للموظف`؛ «الأحدث» → `PREVDUP UI 015756`؛ «الأكثر استخداماً» → `التقييم السنوي للموظف`.
+- `[name="template_id"]` واحد فقط، والقائمة القديمة محسوبة `display:none`.
+- اختيار 5 قوالب (فردي رقمي 1، دورة رقمي 334، دورة وصفي 2، ورشة مختلط 217، مهاري 458) أعطى في كل حالة `template_id_hidden = FormData.template_id = المعرّف`، مع `data-mode` / `data-target` صحيحين، رسم المعايير، واسم القالب ظاهر في المعاينة. بطاقة البرنامج ظهرت للدورة/الورشة فقط، وبطاقة التقدير ظهرت للوصفي/المختلط فقط.
+- عقد POST: استُخدم اعتراض `fetch` على `/evaluations/save-unified` للتثبت من الحمولة دون كتابة في DB: `method=POST`، `X-Requested-With=XMLHttpRequest`، `template_id=2`، `employee_id=8987`، `_token` موجود، 16 حقولاً. لم تُنفَّذ عملية حفظ فعلية.
+- وضع التعديل `/evaluations/925/fill`: الزر معطّل، `data-ready=1`، النص `عالم التجارب`، `template_id=353` في الحقل المخفي و`FormData`، القائمة القديمة معطّلة على القالب نفسه، والمعايير مرسومة.
+- انحدار المرحلة 1 `employees/create`: بعد اختيار المنصب 6 عادت 29 قالباً بالتوزيع 19/6/3/1، البحث «سنوي» → نتيجة واحدة، والاختيار أعطى `hidden=1` و`FormData.template_id="1"` مع حقل واحد بالاسم؛ صفر أخطاء Console.
+- صفر أخطاء Console في وضعي الإنشاء والتعديل، وصفر POST أثناء الفحص (عدا اعتراض الحمولة المذكور).
+- `form_templates` / `grading_scales` / `report_snapshots` قبل/بعد: بصمات مطابقة، فرق صفر.
+- `tests/runner.php`: `EXIT=255`، فرق صفر مقابل خط الأساس المعروف.
+
+### اللقطات والنسخ الاحتياطي
+`docs/CD-043/backups/2026-11-30_phase2_evaluations_create_picker/` — `SHA256SUMS-before.txt`, `SHA256SUMS-after.txt`, بصمات DB قبل/بعد، `tests_runner_after.txt`, ولقطتا `phase2_create_picker_open.png` / `phase2_edit_locked.png`.
+
+**التراجع:** استعادة الملفات الخمسة من مجلد النسخ الاحتياطي؛ لا يوجد تغيير DB/backend يحتاج تراجعاً. **`bulk-create.php` مؤجل بالكامل للمرحلة الثالثة.**

@@ -16,6 +16,15 @@ $cd040_evaluation = $evaluation ?? null;
 $cd040_saved_answers = $savedAnswers ?? [];
 $cd040_grading_scales = $gradingScales ?? [];
 
+// CD-043-PHASE2: اسم القالب المحدد في وضع التعديل (لعرضه داخل المكوّن فور التحميل).
+$cd040_selected_template_name = '';
+foreach ($cd040_templates as $cd040_tpl) {
+    if ($cd040_evaluation && (int)$cd040_evaluation->template_id === (int)$cd040_tpl->id) {
+        $cd040_selected_template_name = $cd040_tpl->template_name;
+        break;
+    }
+}
+
 $cd040_answers_json = [];
 if (!empty($cd040_saved_answers)) {
     foreach ($cd040_saved_answers as $sid => $ans) {
@@ -175,9 +184,10 @@ if (!empty($cd040_grading_scales)) {
 <div class="cd040-card">
   <div class="cd040-ttl">📋 إعدادات التقييم</div>
   <div class="cd040-cfg-grid">
-    <div class="cd040-cfg-field">
+    <div class="cd040-cfg-field ts-field">
       <label>قالب التقييم <span class="cd040-req">*</span></label>
-      <select id="templateSelect" name="template_id_select" <?= $cd040_mode === 'edit' ? 'disabled' : '' ?> onchange="cd040_onTemplate(this.value)">
+      <!-- CD-043-PHASE2: القائمة القديمة تبقى مخفية كحامل بيانات (Adapter) لدوال cd040_* دون تعديلها. -->
+      <select id="templateSelect" name="template_id_select" style="display:none" <?= $cd040_mode === 'edit' ? 'disabled' : '' ?> onchange="cd040_onTemplate(this.value)">
         <option value="">— اختر القالب —</option>
         <?php foreach ($cd040_templates as $tpl): ?>
           <option value="<?= (int)$tpl->id ?>" data-mode="<?= htmlspecialchars($tpl->evaluation_mode ?? '') ?>" data-target="<?= htmlspecialchars($tpl->target_type ?? '') ?>" <?= ($cd040_evaluation->template_id ?? 0) == $tpl->id ? 'selected' : '' ?>>
@@ -185,6 +195,82 @@ if (!empty($cd040_grading_scales)) {
           </option>
         <?php endforeach; ?>
       </select>
+      <div id="template-picker-container" class="ts-picker" data-ready="<?= $cd040_mode === 'edit' ? '1' : '0' ?>">
+        <button type="button" id="template-picker-trigger" class="ts-trigger" <?= $cd040_mode === 'edit' ? 'disabled' : '' ?> aria-haspopup="listbox" aria-expanded="false">
+          <span id="template-picker-value"><?= $cd040_selected_template_name ? htmlspecialchars($cd040_selected_template_name) : '-- اختر قالب التقييم --' ?></span>
+          <i class="fas fa-chevron-down"></i>
+        </button>
+        <div id="template-picker-panel" class="ts-panel" hidden>
+          <div class="ts-search-wrap">
+            <i class="fas fa-search"></i>
+            <input type="text" id="template-picker-search" class="ts-search" placeholder="ابحث باسم القالب..." autocomplete="off" aria-label="ابحث باسم القالب">
+          </div>
+          <div class="ts-sort" role="group" aria-label="ترتيب القوالب">
+            <button type="button" class="ts-sort-btn is-active" data-sort="alpha">أبجدي</button>
+            <button type="button" class="ts-sort-btn" data-sort="newest">الأحدث</button>
+            <button type="button" class="ts-sort-btn" data-sort="popular">الأكثر استخداماً</button>
+          </div>
+          <div id="template-picker-list" class="ts-list" role="listbox" aria-label="قوالب التقييم"></div>
+          <div id="template-picker-empty" class="ts-empty" hidden>لا توجد قوالب مطابقة.</div>
+        </div>
+        <div id="template-picker-error" class="ts-error" hidden>يرجى اختيار قالب التقييم.</div>
+      </div>
+
+      <!-- CD-043-PHASE2: أصول المكوّن محمّلة محلياً في هذه الشاشة فقط (كما في المرحلة 1). -->
+      <link rel="stylesheet" href="<?= APP_URL ?>/public/css/template-picker.css?v=1.1">
+      <script type="application/json" id="template-picker-data"><?= json_encode($templatePickerData ?? [], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?></script>
+      <script src="<?= APP_URL ?>/public/js/template-picker.js?v=1.1"></script>
+      <script>
+      (function(){
+        var dataNode=document.getElementById('template-picker-data');
+        var pickerData=[];
+        try{ pickerData=JSON.parse(dataNode&&dataNode.textContent?dataNode.textContent:'[]'); }catch(error){ pickerData=[]; }
+
+        function findTemplate(id){
+          for(var i=0;i<pickerData.length;i++){ if(String(pickerData[i].id)===String(id)) return pickerData[i]; }
+          return null;
+        }
+
+        // الجسر بين المكوّن والمنطق القديم: المكوّن يكتب في #template_id_hidden ويطلق change،
+        // ونحن نملأ <select> المخفي بالخيارات المطلوبة ثم نستدعي cd040_onTemplate كما هو.
+        var hidden=document.getElementById('template_id_hidden');
+        if(hidden){
+          hidden.addEventListener('change',function(){
+            var id=String(this.value||'');
+            var sel=document.getElementById('templateSelect');
+            if(!sel) return;
+            if(!id){
+              sel.innerHTML='<option value="">— اختر القالب —</option>';
+              if(typeof cd040_onTemplate==='function') cd040_onTemplate('');
+              return;
+            }
+            var tpl=findTemplate(id);
+            if(!tpl) return;
+            sel.innerHTML='';
+            var opt=document.createElement('option');
+            opt.value=String(tpl.id);
+            opt.setAttribute('data-mode',tpl.evaluation_mode||'');
+            opt.setAttribute('data-target',tpl.target_type||'');
+            opt.textContent=tpl.template_name;
+            sel.appendChild(opt);
+            if(typeof cd040_onTemplate==='function') cd040_onTemplate(String(tpl.id));
+          });
+        }
+
+        function boot(){
+          var root=document.getElementById('template-picker-container');
+          if(!root||!window.TemplatePicker) return;
+          window.TemplatePicker.init({
+            root:root,
+            hiddenInput:hidden,
+            data:pickerData,
+            requirePosition:false,
+            locked:<?= $cd040_mode === 'edit' ? 'true' : 'false' ?>
+          });
+        }
+        if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',boot); else boot();
+      })();
+      </script>
     </div>
     <div class="cd040-cfg-field">
       <label>تاريخ التقييم <span class="cd040-req">*</span></label>
