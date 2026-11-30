@@ -2598,3 +2598,151 @@ a:hover { color: #093f37; }
 .card.bg-warning { background: linear-gradient(135deg, #e5b055, #c8943f) !important; border: 0 !important; color: #3a2a06 !important; }
 .card.bg-danger { background: linear-gradient(135deg, #b03a2e, #8a2015) !important; border: 0 !important; }
 .card.bg-info { background: linear-gradient(135deg, #1858a2, #123f73) !important; border: 0 !important; }
+
+/* =================================== */
+/*  تغيير كلمة المرور — لوحة السياسة   */
+/* =================================== */
+.login-form .cp-password-field input[type="password"],
+.login-form .cp-password-field input[type="text"] {
+    /* مساحة محجوزة في الجهتين: الأيقونة الزخرفية عند inline-start (اليمين في RTL)
+       وزر الإظهار عند inline-end (اليسار في RTL). الخصائص المنطقية تتغلب على
+       قاعدة .form-group input[type="text"] التي كانت تُعيد padding-right إلى 15px
+       بعد تحويل الحقل إلى text عند الإظهار، فكان النص يتداخل مع الأيقونة. */
+    padding-inline-start: 48px;
+    padding-inline-end: 48px;
+}
+
+/* منع عناصر كشف/مسح كلمة المرور الأصلية في المتصفح من التداخل مع زرنا الخاص. */
+.cp-password-field input::-ms-reveal,
+.cp-password-field input::-ms-clear {
+    display: none;
+}
+
+.input-with-icon .cp-password-toggle i {
+    position: static;
+    top: auto;
+    right: auto;
+    transform: none;
+    color: inherit;
+}
+
+.cp-password-toggle {
+    position: absolute;
+    top: 50%;
+    left: 7px;
+    transform: translateY(-50%);
+    display: inline-grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: #637d74;
+    cursor: pointer;
+    transition: background-color .16s ease, color .16s ease;
+}
+
+.cp-password-toggle:hover,
+.cp-password-toggle:focus-visible {
+    background: #edf6f1;
+    color: #0d5e52;
+    outline: none;
+}
+
+.cp-password-toggle:focus-visible {
+    box-shadow: 0 0 0 3px rgba(13, 94, 82, .16);
+}
+
+.cp-policy-alert {
+    border: 1px solid #f0c8c1;
+    border-right: 4px solid #b03a2e;
+    background: linear-gradient(180deg, #fff6f4, #fff);
+    border-radius: 12px;
+    padding: 14px 16px;
+    margin-bottom: 20px;
+    box-shadow: 0 6px 18px rgba(176, 58, 46, .08);
+}
+
+.cp-policy-alert__head,
+.cp-policy-guide__head {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+}
+
+.cp-policy-alert__icon,
+.cp-policy-guide__icon {
+    display: inline-grid;
+    place-items: center;
+    flex: 0 0 36px;
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+}
+
+.cp-policy-alert__icon { background: #fdeceb; color: #b03a2e; }
+.cp-policy-guide__icon { background: #e4f3ec; color: #0d5e52; }
+
+.cp-policy-alert__heading h4 { margin: 0 0 3px; font-size: .95rem; font-weight: 800; color: #7d241b; }
+.cp-policy-alert__heading p { margin: 0; font-size: .78rem; color: #8a5a54; font-weight: 600; }
+.cp-policy-guide__heading h4 { margin: 0 0 3px; font-size: .95rem; font-weight: 800; color: #0d5e52; }
+.cp-policy-guide__heading p { margin: 0; font-size: .78rem; color: #5d7d72; font-weight: 600; }
+
+.cp-policy-alert__list,
+.cp-policy-guide__list {
+    list-style: none;
+    margin: 12px 0 0;
+    padding: 0;
+    display: grid;
+    gap: 8px;
+}
+
+.cp-policy-alert__list li {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    padding: 9px 11px;
+    background: #fff;
+    border: 1px solid #f6ddd8;
+    border-radius: 9px;
+    color: #7d241b;
+    font-size: .82rem;
+    font-weight: 700;
+    line-height: 1.7;
+}
+
+.cp-policy-alert__list i { margin-top: .28rem; color: #b03a2e; }
+
+.cp-policy-guide {
+    margin: 4px 0 22px;
+    padding: 14px 16px;
+    border: 1px solid #d9e8e1;
+    border-right: 4px solid #0d5e52;
+    border-radius: 12px;
+    background: linear-gradient(180deg, #f6fbf8, #fff);
+}
+
+.cp-policy-guide__list { margin-top: 0; gap: 7px; }
+
+.cp-policy-guide__list li {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    font-size: .8rem;
+    line-height: 1.7;
+    color: #35564c;
+    font-weight: 600;
+}
+
+.cp-policy-guide__list i { margin-top: .28rem; color: #11705f; }
+
+@media (max-width: 576px) {
+    .cp-policy-alert,
+    .cp-policy-guide { padding: 12px 13px; }
+    .cp-policy-alert__heading h4,
+    .cp-policy-guide__heading h4 { font-size: .9rem; }
+    .cp-policy-alert__list li,
+    .cp-policy-guide__list li { font-size: .78rem; }
+}

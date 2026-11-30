@@ -40,7 +40,7 @@ $__avatarLetter = mb_substr(trim((string)$__displayName) !== '' ? (string)$__dis
 
     <!-- بطاقة المستخدم -->
     <?php if (Auth::check()): ?>
-    <div class="sidebar-profile">
+    <a class="sidebar-profile sidebar-profile--link<?php echo $__isActive('/profile') ? ' sidebar-profile--active' : ''; ?>" href="<?php echo APP_URL; ?>/profile" aria-label="فتح صفحة حسابي" title="حسابي">
         <div class="sidebar-avatar" aria-hidden="true"><?php echo htmlspecialchars($__avatarLetter, ENT_QUOTES, 'UTF-8'); ?></div>
         <div class="sidebar-profile-info">
             <span class="sidebar-profile-name"><?php echo htmlspecialchars($__displayName, ENT_QUOTES, 'UTF-8'); ?></span>
@@ -48,7 +48,7 @@ $__avatarLetter = mb_substr(trim((string)$__displayName) !== '' ? (string)$__dis
             <span class="sidebar-profile-role"><?php echo htmlspecialchars($__roleLabel, ENT_QUOTES, 'UTF-8'); ?></span>
             <?php endif; ?>
         </div>
-    </div>
+    </a>
 
     <!-- البحث السريع -->
     <div class="sidebar-search">
@@ -214,7 +214,7 @@ $__avatarLetter = mb_substr(trim((string)$__displayName) !== '' ? (string)$__dis
 
             <!-- ================= الإدارة والنظام (L1) ================= -->
             <?php if (Auth::isAdmin() || Auth::userHasPermission('templates.manage') || Auth::userHasPermission('settings.manage') || Auth::userHasPermission('backup.manage') || Auth::userHasPermission('grading_scales.manage') || Auth::userHasPermission('users.view') || Auth::userHasPermission('roles.manage')): ?>
-            <li class="sidebar-category <?php echo ($__isActive('/templates') || $__isActive('/builder') || $__isActive('/settings') || $__isActive('/grading-scales') || $__isActive('/backup') || $__isActive('/admin/users') || $__isActive('/admin/roles')) ? 'open' : ''; ?>">
+            <li class="sidebar-category <?php echo ($__isActive('/templates') || $__isActive('/builder') || $__isActive('/settings') || $__isActive('/grading-scales') || $__isActive('/backup') || $__isActive('/admin/users') || $__isActive('/admin/roles') || $__isActive('/profile')) ? 'open' : ''; ?>">
                 <button type="button" class="sidebar-category-toggle" aria-expanded="false">
                     <span class="sidebar-category-label"><i class="fas fa-layer-group sidebar-cat-ico"></i> الإدارة والنظام</span>
                     <i class="fas fa-chevron-down sidebar-caret"></i>
@@ -262,6 +262,13 @@ $__avatarLetter = mb_substr(trim((string)$__displayName) !== '' ? (string)$__dis
                         </a>
                     </li>
                     <?php endif; ?>
+
+                    <!-- PROFILE-V1.0 — حسابي (تحت الأدوار وبنفس مستواه) -->
+                    <li>
+                        <a class="sidebar-link <?php echo $__isActive('/profile') ? 'active' : ''; ?>" href="<?php echo APP_URL; ?>/profile">
+                            <i class="fas fa-user-circle"></i> حسابي
+                        </a>
+                    </li>
 
                 </ul>
             </li>

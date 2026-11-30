@@ -549,6 +549,12 @@ class Auth {
     /** عدد كلمات المرور السابقة المرفوضة (نبذ التاريخ). */
     public const PASSWORD_POLICY_HISTORY = 3;
 
+    /** رسالة قاعدة التنوع — مرجع واحد للواجهة ورسائل التحقق. */
+    public const PASSWORD_POLICY_VARIETY_MESSAGE = 'يجب أن تتضمن كلمة المرور 3 من 4 أنواع على الأقل: حرف كبير، حرف صغير، رقم، رمز خاص.';
+
+    /** رسالة استبعاد الكلمات الشائعة — مرجع واحد للواجهة ورسائل التحقق. */
+    public const PASSWORD_POLICY_COMMON_MESSAGE = 'هذه الكلمة من القائمة الشائعة (أعلى 100) وغير مسموحة.';
+
     /** القائمة الشائعة (أعلى 100) — مطابقة بحالة الأمرّي (lowercase). */
     private const PASSWORD_POLICY_COMMON = [
         'password', '123456', '123456789', '12345678', '12345', 'qwerty', 'abc123',
@@ -576,9 +582,9 @@ class Auth {
     public static function passwordPolicyRules(): array {
         return [
             'min_length' => 'الطول الأدنى: ' . self::PASSWORD_POLICY_MIN_LENGTH . ' أحرف.',
-            'variety' => 'التنوع: 3 من 4 أنواع (حرف كبير، حرف صغير، رقم، رمز خاص).',
+            'variety' => self::PASSWORD_POLICY_VARIETY_MESSAGE,
             'history' => 'رفض آخر ' . self::PASSWORD_POLICY_HISTORY . ' كلمات مرور سابقة.',
-            'common' => 'الكلمات الأكثر شيوعًا (أعلى 100) غير مسموحة.',
+            'common' => self::PASSWORD_POLICY_COMMON_MESSAGE,
             'expiry' => 'لا انتهاء صلاحية تلقائي (بلا دورة إجبارية للاستبدال).',
             'upgrade' => 'خارطة ترقية مستقبلية: NIST Breached Passwords عند توفرها + MFA (في A1).',
         ];
@@ -661,11 +667,11 @@ class Auth {
         if (preg_match('/[0-9]/', $pwd)) { $categories++; }
         if (preg_match('/[^A-Za-z0-9]/', $pwd)) { $categories++; }
         if ($categories < 3) {
-            $errors[] = 'يجب أن تتضمن كلمة المرور 3 من 4 أنواع على الأقل: حرف كبير، حرف صغير، رقم، رمز خاص.';
+            $errors[] = self::PASSWORD_POLICY_VARIETY_MESSAGE;
         }
 
         if (in_array(strtolower($pwd), self::PASSWORD_POLICY_COMMON, true)) {
-            $errors[] = 'هذه الكلمة من القائمة الشائعة (أعلى 100) وغير مسموحة.';
+            $errors[] = self::PASSWORD_POLICY_COMMON_MESSAGE;
         }
 
         if ($userId !== null && $userId > 0 && self::passwordReusedRecently($userId, $pwd)) {

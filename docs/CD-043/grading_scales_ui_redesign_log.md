@@ -615,3 +615,195 @@ if(!cd041_template){ msg='اختر القالب أولًا'; firstMissing=docume
 `docs/CD-043/backups/2026-11-30_evaluations_sort_dropdown/` — `SHA256SUMS-before.txt`، `SHA256SUMS-after.txt`، نسخ `before`/`after` للملفات الأربعة، بصمات DB قبل/بعد، `uat-stdout.txt`، `tests_runner_after.txt`، واللقطتان داخل `screenshots/`.
 
 **التراجع:** استعادة الملفات الثلاثة من نسخ `before` في هذا المجلد تعيد الواجهة إلى حالة المرحلة 17 (فلتر الحالة + 4 روابط ترتيب)؛ ثم يُزال القسم 18 من السجل. لا يوجد تغيير DB يحتاج تراجعاً.
+
+---
+
+## 19. صفحة «حسابي» — عرض بيانات المستخدم المسجّل فقط (PROFILE-V1.0)
+
+### النطاق والقرارات
+- مسار واحد جديد للقراءة فقط: `GET /profile` → `App\Controllers\ProfileController@show`. لا يوجد `POST /profile/update`، ولا هجرة DB، ولا رفع ملفات، ولا تعديل ذاتي للبريد أو اسم المستخدم أو الدور أو الصلاحيات أو الحالة أو ربط الموظف.
+- البريد الإلكتروني للقراءة فقط؛ تعديله يبقى من اختصاص `/admin/users/edit`. لا نطاق بريد معتمد في هذه المرحلة.
+- الأدوار تُعرض كأسماء فقط بلا مفاتيح صلاحيات وبلا أي واجهة توحي بالتعديل.
+- الارتباط الوظيفي يعرض سجل موظف المستخدم نفسه فقط (الاسم، الرقم الوظيفي، المسمى، القسم، الفرع، حالة السجل) بلا تقييمات أو درجات أو تقارير أو بيانات زملاء.
+- النشاط مختصر (5 أحداث كحد أقصى) من قائمة أحداث مسموحة، بلا `details` ولا IP ولا أسماء جداول تقنية.
+- الهوية تُؤخذ حصراً من `Auth::id()`؛ أي `user_id` أو `id` في Query String يُتجاهل تماماً.
+- سياسة كلمة المرور لا تظهر في صفحة مستقلة؛ تظهر داخل `/change-password` فقط.
+
+### الملفات
+- جديد: `app/Models/Profile.php` — خمس دوال قراءة فقط (`getAccount`، `getRoles`، `getLinkedEmployee`، `getRecentActivity`، `getLastPasswordChange`)؛ لا تُعيد `password_hash`.
+- جديد: `app/Controllers/ProfileController.php` — حارس مصادقة، إعادة قراءة `status` من DB، إبطال الجلسة بنمط `Auth::invalidateSessionIfPermissionsChanged()` عند عدم صحة الحساب، ثم تمرير بيانات نظيفة للقالب.
+- جديد: `app/Views/profile/show.php` — واجهة عربية RTL ببادئة CSS `up-`: ترويسة هوية، معلومات الحساب، الارتباط الوظيفي مع حالة فارغة، أمان الحساب، النشاط الأخير مع حالة فارغة، روابط سريعة.
+- `routes/web.php`: أُضيف مسار `GET profile` فقط.
+- `app/Views/layouts/header.php`: نص الرابط «تعديل الملف الشخصي» → «حسابي» مع `fa-user-circle` و`href="/profile"`.
+- `app/Views/layouts/sidebar.php`: بطاقة المستخدم أصبحت رابطاً إلى `/profile` بصنف `sidebar-profile--active`، وأُضيف عنصر تنقل «حسابي».
+- `public/css/sidebar.css`: تنسيق `.sidebar-profile--link` و`.sidebar-profile--active` بالهوية الذهبية نفسها.
+
+### ملاحظة تشخيص أثناء العمل
+- أول تشغيل UAT عرض الحساب المرتبط كـ«غير مرتبط» رغم أن الاستعلام المباشر أعاد `EMP-UAT-05`. السبب: استخدام المسند `:uid` مرتين في استعلام `getRecentActivity` (`a.user_id = :uid` و`a.entity_id = :uid`)، وهو ما يرفضه PDO بـ`SQLSTATE[HY093]: Invalid parameter number`؛ كان الاستثناء يُصطاد في المتحكم فيُفرغ `$employee` والبيانات الأخرى.
+- أُصلح بفصل المسندات إلى `:uid_actor` و`:uid_entity` مع ربط القيمة نفسها لكل منهما. بعد الإصلاح ظهر الاسم والرقم الوظيفي والمسمى والقسم والفرع، واختفت رسالة الخطأ، وأصبح النشاط 5 أحداث مسموحة.
+- سبب ثانٍ للالتباس أثناء الفحص: الجلسات المولّدة في عملية PHP واحدة تكررت في معرّفها؛ أُنشئت الجلسات في عمليات منفصلة لكل حساب قبل إعادة UAT.
+
+### التحقق (UAT حيّ — CDP)
+- `UP_GUEST`: زائر بلا جلسة → `/login` و`hasProfile=false`.
+- `UP_UNLINKED_DESKTOP`: `dir=rtl`، `lang=ar`، `title=حسابي`، `username=uat_admin`، `email=uat_admin@example.com`، `emptyJob=true`، `empCode=false`، `activityItems=5`، `rawActions=false`، `ipLike=false`.
+- `UP_UID_SPOOF`: `/profile?user_id=1&id=1` ما زال يعرض `uat_admin` — لا قبول لمعرّف من query.
+- `UP_LINKED_DESKTOP`: `displayName=سلمان علي الحربي`، `username=uat_manager`، `empCode=true`، `empName=true`، `empPosition=true`، `empDept=true`، `empBranch=true`، `emptyJob=false`، `queryWarning=false`.
+- `UP_INACTIVE`: جلسة بمعرّف وهمي → `/login` مع رسالة تحذير و`hasProfile=false`.
+- `UP_LINKED_MOBILE` و`UP_UNLINKED_MOBILE` على 390×844: نفس النتائج مع `overflowX=0`؛ كذلك `overflowX=0` على 1440×1000.
+- الروابط: عنصر الهيدر `حسابي → /profile`، بطاقة السايد بار `→ /profile`، عنصر تنقل واحد في السايد بار، والروابط السريعة `/dashboard` و`/notifications` و`/change-password`.
+- القراءة فقط: `profileForms=0`، `editableInputs=0`، `editLinkText=false`، `UP_POST_REQUESTS=[]`، `UP_CONSOLE_ERRORS=[]`، و`UAT_EXIT=0`.
+- اللقطات: `screenshots/profile_unlinked_desktop.png`، `profile_linked_desktop.png`، `profile_linked_mobile.png`، `profile_unlinked_mobile.png`.
+
+### البصمات والاختبارات
+- `php -l` ناجح للملفات الجديدة/المعدّلة الستة؛ `git diff --check` أعاد `0` مع تحذير LF/CRLF معروف في `public/css/sidebar.css` وملف السجل (كانا LF قبل التعديل ولم تُغيَّر نهايات أسطرهما).
+- `tests/runner.php`: `EXIT=255`، وطابق خط الأساس فئةً فئة: `BulkEvaluationControllerTest 8/9`، `CD029CourseLinkingTest 2/3`، `CD037EvaluationLinkingTest 2/3`، `DescriptiveTemplatesTest 3/5`، وبقية الفئات كما هي. هذا تطابق مع خط الأساس لا نجاح جديد.
+- بصمات DB: `users_count` متطابقة قبل/بعد (`4a44dc15…1dd5`). بصمات الصفوف مسجّلة في `db_hashes_before.txt` و`db_hashes_after.txt`؛ لم تُعتمد مقارنة بايتية لها لأن ملف `before` لم يدوّن شكل الاستعلام المستخدم، كذلك أضاف مشغّل الاختبارات 3 صفوف تدقيق جديدة (`USER_UPDATE`/`USER_LOGIN_SUCCESS` للمستخدم 6) أثناء إعادة التشغيل — وهي نفس سلوك خط الأساس، وليست من صفحة `/profile`. لم تُكتب أي صف UAT، ولم تُنفَّذ هجرة أو تحديث من كود المرحلة.
+- لا مسارات POST جديدة: `grep` على `routes/web.php` يُظهر مسار `profile` ضمن مسارات `get` فقط.
+
+### النسخ الاحتياطي والتراجع
+`docs/CD-043/backups/2026-11-30_user_profile_page/` — نسخ `before` للملفات الخمسة المعدّلة والسجل، بصمات DB، `SHA256SUMS-before.txt`، ملفات `after`، ولقطات UAT داخل `screenshots/`.
+
+**التراجع:** استعادة نسخ `before` للملفات الخمسة، وإزالة المسار من `routes/web.php`، وحذف الملفات الثلاثة الجديدة، ثم إزالة هذا القسم من السجل. لا يوجد تغيير DB يحتاج تراجعاً. لا commit ولا push لهذه المرحلة.
+
+---
+
+## 20) CHANGE-PASSWORD-POLICY-UX-V1.0 — لوحة سياسة احترافية وإظهار/إخفاء كلمات المرور
+
+**التاريخ:** 2026-11-30 | **النطاق:** تحسين `GET/POST /change-password` فقط، دون مسارات جديدة أو هجرة DB أو تغيير في قواعد السياسة، ودون commit أو push.
+
+### الهدف والنطاق
+- عرض رسائل السياسة المعتمدة بصياغتها الموحّدة داخل لوحة مؤسسية منظّمة بدل سلسلة تنبيهات حمراء متفرقة، مع إبقاء مرجع المتطلبات ظاهراً قبل الإرسال.
+- تمكين المستخدم من إظهار/إخفاء كلٍّ من `current_password` و`password` و`password_confirm` للتأكد مما أدخله، مع بقاء الحقول `type=password` افتراضياً وعدم إضافة أي حقل إلى النموذج.
+- لا تُخزَّن أي كلمة مرور في الجلسة أو في الصفحة؛ تُخزَّن فقط نصوص أخطاء السياسة، وتُستهلك مرة واحدة.
+
+### التغييرات
+- `app/Core/Auth.php`: أضيف الثابتان `PASSWORD_POLICY_VARIETY_MESSAGE` و`PASSWORD_POLICY_COMMON_MESSAGE` كمرجع واحد للنصين المطلوبين، واستُخدما في `passwordPolicyRules()` و`validatePasswordPolicy()`؛ لم تتغير القواعد ولا الحدود (8 أحرف، 3 من 4، أعلى 100، نبذ آخر 3).
+- `app/Controllers/AuthController.php`: مفتاح جلسة جديد `change_password_policy_errors` ينقل أخطاء `updatePassword()` إلى العرض ويُمسح عند كل محاولة جديدة وعند العرض؛ أُضيفت نسخة متوافقة في `Flash` بنوع `password-policy` لاختبارات البند 10 دون عرض مكرر.
+- `app/Core/Flash.php`: نوع `password-policy` يُستبعد من `Flash::display()` لأن القالب يعرضه داخل لوحته المخصصة؛ بقية أنواع الرسائل لم تتغير.
+- `app/Views/auth/change-password.php`: لوحة أخطاء `cp-policy-alert` بعنوان «كلمة المرور لا تستوفي السياسة المعتمدة» وقائمة رسائل، ولوحة إرشاد `cp-policy-guide` تعرض المتطلبات الأربعة، و3 أزرار `cp-password-toggle` تعمل بـ JavaScript خالص (DOMContentLoaded) مع `aria-label`/`aria-pressed` وتبديل الأيقونة `fa-eye`/`fa-eye-slash`.
+- `public/css/style.css`: تنسيقات `.cp-*` خاصة بالصفحة، RTL، حالات التركيز، وقاعدة استعلام للهاتف؛ لا تغيير في تنسيقات عامة أخرى.
+- لم يُعدَّل `routes/web.php` ولا `app/Models/User.php` ولا منطق `Audit`.
+
+### التحقق (UAT حيّ عبر CDP)
+- `CP_GUEST`: زائر → `/login` بلا بطاقة تغيير كلمة المرور.
+- `CP_INITIAL`: `dir=rtl`، `lang=ar`، 3 حقول `type=password`، 3 أزرار تبديل، بلا لوحة أخطاء، وبلا حقول إضافية (`noExtraFields=true`)؛ `overflowX=0` عند 1440×1000.
+- `CP_TOGGLES`: كل زر يبدّل `password` إلى `text` ثم يعيده، مع بقاء القيمة، وتحديث `aria-pressed` من `false` إلى `true` ثم `false`، وتغيير الأيقونة إلى `fa-eye-slash` ثم العودة.
+- `CP_POLICY_BOTH`: إرسال `password` أعطى لوحة واحدة بعنوانها ورسالتين بالترتيب المطلوب: «يجب أن تتضمن كلمة المرور 3 من 4 أنواع على الأقل: حرف كبير، حرف صغير، رقم، رمز خاص.» ثم «هذه الكلمة من القائمة الشائعة (أعلى 100) وغير مسموحة.» — دون تنبيهات عامة مكررة.
+- `CP_ONE_TIME`: إعادة تحميل `GET /change-password` أزال اللوحة (`alert=false`).
+- `CP_WRONG_CURRENT` و`CP_MISMATCH`: رسائلهما الخاصة ظهرت كتنبيه عام، مع غياب لوحة السياسة القديمة (`alertVisible=false`) — أي لا تسرّب لحالات سابقة.
+- `CP_POLICY_VARIETY` و`CP_POLICY_COMMON`: كل سبب على حدة أعطى رسالته فقط، دون رسائل زائدة.
+- `CP_POLICY_MOBILE` على 390×844: اللوحة ظاهرة، `clientWidth=390`، `visualWidth=390`، و`overflowX=0`؛ لم تُنفَّذ حالة النجاح حتى لا يكتب النظام هاشاً جديداً.
+- `CP_POST_REQUESTS`: ستة طلبات POST كلها إلى `/change-password` (حالات UAT الست) ولا شيء غيرها؛ `CP_CONSOLE_ERRORS=[]`.
+- اللقطات: `screenshots/change_password_initial.png`، `change_password_policy_errors_desktop.png`، `change_password_policy_errors_mobile.png`.
+- حساب UAT مؤقت بكلمة مرور معروفة أنشئ للاختبار فقط، ثم حُذف مع جلسته وصفوف `password_history` الخاصة به؛ `db_state_after.txt` يطابق `db_state_before.txt` في عدد المستخدمين وبصمتهم وبصمة التاريخ.
+
+### البصمات والاختبارات
+- `php -l` ناجح لـ `Auth.php` و`AuthController.php` و`Flash.php` و`change-password.php`؛ `node --check` ناجح لسكربت التبديل؛ `git diff --check` أعاد `0` مع تحذيري LF/CRLF المعروفين في ملف السجل و`public/css/sidebar.css`.
+- `tests/runner.php`: `EXIT=255`، ومطابقة تامة لخط الأساس فئةً فئة: `BulkEvaluationControllerTest 8/9`، `CD029CourseLinkingTest 2/3`، `CD037EvaluationLinkingTest 2/3`، `DescriptiveTemplatesTest 3/5`، و`AuthTest 62/62`، وبقية الفئات كما هي. الانحدار المؤقت الذي ظهر عند نقل الرسائل إلى الجلسة فقط عولج بتوافق `Flash` دون إعادة التنبيهات المكررة.
+- `git status`: التعديلات المحلية في الملفات الستة المذكورة أعلاه إضافةً إلى ملف السجل، بلا commit أو push، وHEAD لم يتحرك. (لم يُعدَّل `routes/web.php` في هذه المرحلة.)
+
+### النسخ الاحتياطي والتراجع
+`docs/CD-043/backups/2026-11-30_change_password_policy_ux/` — نسخ `before` للملفات الستة والسجل، `SHA256SUMS-before.txt`، بصمات DB قبل/بعد، `uat-stdout.txt`، `tests_runner_after.txt`، ولقطات UAT داخل `screenshots/`.
+
+**التراجع:** استعادة نسخ `before` للملفات الستة وإزالة هذا القسم من السجل. لا يوجد تغيير DB يحتاج تراجعاً. لا commit ولا push لهذه المرحلة.
+
+---
+
+## 21) CHANGE-PASSWORD-INPUT-OVERLAP-V1.0 — إصلاح تداخل النص مع أيقونة الحقل بعد الإظهار
+
+**التاريخ:** 2026-12-01 | **النطاق:** `GET/POST /change-password` عرضاً فقط؛ لا تغيير في منطق التحقق أو قاعدة البيانات، ولا commit/push.
+
+### المشكلة والسبب الجذري
+- عند إظهار كلمة المرور يتحول الحقل إلى `type="text"`، فتنطبق قاعدة `.form-group input[type="text"] { padding: 12px 15px; }` (style.css:562) المتأخرة، فتُعيد `padding-right` إلى `15px` بدل `40px`.
+- قاعدة `.login-form .cp-password-field input[type="text"]` كانت تضبط `padding-left` فقط، فبقيت الجهة اليمنى مكشوفة تحت الأيقونة `right:15px`.
+- القياس الحقيقي قبل الإصلاح: `padding-right=15px`، والمسافة بين النص والأيقونة `-13px` إلى `-15px`؛ أي تداخل فعلي في الحقول الثلاثة بعد الإظهار.
+
+### التعديلات
+- `public/css/style.css`: قاعدة حقول كلمة المرور صارت تضبط الجهتين بخصائص منطقية `padding-inline-start: 48px; padding-inline-end: 48px;` لتحمي الأيقونة الزخرفية وزر الإظهار معاً، وتتغلب على قاعدة `.form-group` لارتفاع خصوصيتها.
+- `public/css/style.css`: إخفاء عناصر الكشف/المسح الأصلية في المتصفح لتفادي تداخل أيقونات إضافية: `.cp-password-field input::-ms-reveal, .cp-password-field input::-ms-clear { display: none; }`.
+- `app/Views/layouts/header.php`: رفع إصدار `style.css` من `v=2.6` إلى `v=2.7` لكسر الكاش.
+- لم يُعدَّل PHP/JS الخاص بالصفحة أو منطق السياسة.
+
+### التحقق (قياس حيّ عبر CDP)
+- قبل: password → `padding-right=40px` وفجوة 10–12px؛ text → `padding-right=15px` وفجوة `-13px`/`-15px` (تداخل 13–15px).
+- بعد: الحالتان `padding-left=48px` و`padding-right=48px`؛ الفجوة من الأيقونة 18–20px ومن زر الإظهار 10px؛ `overlapStart=0` و`overlapEnd=0` لكل الحقول الثلاثة.
+- المقاسان 1440×1000 و390×844: `overflowX=0`، و`CP_CONSOLE_ERRORS=[]`.
+- UAT: 3 أزرار تبديل تعمل ذهاباً وإياباً مع `aria-label`/`aria-pressed` وتغيير `fa-eye`/`fa-eye-slash`، و`paddingRight` يبقى 48px في حالتي `password` و`text`.
+- لوحة المتطلبات ورسائل السياسة ونصوصها الأربعة سليمة كما هي، وبلا حقول إضافية (فقط `_token` المخفي + 3 حقول كلمة مرور).
+- لقطات: `before_desktop_revealed.png`، `before_mobile_revealed.png`، `after_desktop_revealed.png`، `after_mobile_revealed.png` مع `measurements_before.json` و`measurements_after.json` و`uat_after.json`.
+
+### البصمات والاختبارات
+- `php -l` لـ `header.php`: ناجح. `git diff --check`: `0`.
+- `tests/runner.php`: `EXIT=255`، مطابقة تامة لخط الأساس (`BulkEvaluationControllerTest 8/9`، `CD029CourseLinkingTest 2/3`، `CD037EvaluationLinkingTest 2/3`، `DescriptiveTemplatesTest 3/5`، `AuthTest 62/62`).
+- حساب UAT المؤقت حُذف مع جلسته، و`db_state_after.txt` يطابق `db_state_before.txt` تماماً (users 10 / hash 5536baa948a9، password_history 1 / 1303cb29dfef، audit_logs 829، بلا صفوف UAT).
+
+### النسخ الاحتياطي والتراجع
+`docs/CD-043/backups/2026-12-01_change_password_input_overlap/` — `public_css_style.css.before/after`، `app_Views_layouts_header.php.before/after`، بصمات DB قبل/بعد، القياسات، UAT، الاختبارات، ولقطات قبل/بعد.
+
+**التراجع:** استعادة `public_css_style.css.before` و`app_Views_layouts_header.php.before` وإزالة هذا القسم. لا تغيير DB. لا commit ولا push.
+
+---
+
+## 22) CHANGE-PASSWORD-ALERTS-UNIFICATION-V1.0 — توحيد تنبيهَي «كلمة المرور الحالية» و«تأكيد كلمة المرور» مع لوحة السياسة
+
+**التاريخ:** 2026-12-01 | **النطاق:** `GET/POST /change-password` عرضاً فقط؛ لا تغيير في منطق التحقق أو قاعدة البيانات، ولا commit/push.
+
+### المشكلة
+- رسالتا «كلمة المرور الحالية غير صحيحة.» و«تأكيد كلمة المرور الجديدة غير مطابق.» كانتا تُعرضان كتنبيه عام واحد أعلى الصفحة (`Flash` بنوع `danger` → `.alert-message danger`)، بلا عنوان ولا وصف ولا قائمة نقاط، فكانتا مختلفتين بصرياً وهيكلياً عن لوحة «كلمة المرور لا تستوفي السياسة المعتمدة».
+
+### التعديلات
+- `app/Controllers/AuthController.php`:
+  - ثابت جلسة جديد `PASSWORD_FORM_ERRORS_KEY = 'change_password_form_errors'` يخزّن `title` + `points` (نص فقط، بلا كلمات مرور).
+  - عند كلمة المرور الحالية الخاطئة أو عدم تطابق التأكيد: تُخزَّن بنية اللوحة في الجلسة، مع إبقاء `Flash::set(...)` للتوافق مع الاختبارات لكن بنوع `password-policy` السياقي الذي يتخطاه الهيدر فلا يظهر تنبيه عام مكرر.
+  - `showChangePassword()` يستهلك `formAlert` مرة واحدة ويمرّره للقالب.
+  - كل محاولة جديدة تمسح مفتاحَي أخطاء السياسة والنموذج معاً.
+- `app/Views/auth/change-password.php`:
+  - عرض `formAlert` داخل نفس بنية `.cp-policy-alert`: أيقونة، عنوان مخصّص، وصف «يرجى تصحيح النقاط التالية قبل المتابعة:»، وقائمة نقطة تصحيح واحدة.
+  - إزالة كتلة `$error` القديمة (`alert-message error`) غير المستخدمة.
+- لا تغيير في CSS أو JS أو `Auth::validatePasswordPolicy()` أو منطق رفض آخر 3 كلمات.
+
+### النصوص المعروضة بعد التوحيد
+- كلمة المرور الحالية: العنوان «كلمة المرور الحالية غير صحيحة» + النقطة «أعد إدخال كلمة المرور الحالية الصحيحة ثم أعد المحاولة.»
+- عدم التطابق: العنوان «تأكيد كلمة المرور الجديدة غير مطابق» + النقطة «أدخل كلمة المرور الجديدة نفسها في حقلَي «كلمة المرور الجديدة» و«تأكيد كلمة المرور الجديدة».»
+
+### التحقق (قياس حيّ عبر CDP)
+- **قبل:** `.alert-message danger` فقط، `panels=0`، `genericAlerts=1`، بلا عنوان/وصف/قائمة.
+- **بعد:** لوحة `.cp-policy-alert` واحدة لكل حالة، `genericAlerts=[]`، عنوان ووصف ونقطة واحدة، وأيقونة `fa-exclamation-triangle` في الرأس و`fa-exclamation-circle` في النقطة.
+- إعادة تحميل `GET /change-password`: `panels=0` و`generic=0` — استهلاك مرة واحدة، بلا تسرّب بين الحالات.
+- المقاسان 1440×1000 و390×844: `overflowX=0`، و`consoleErrors=[]`، ولوحة الإرشاد باقية (`guidePresent=true`).
+- مسار السياسة لم يتغير، و`AuthTest` 62/62 ناجح.
+
+### البصمات والاختبارات
+- `php -l` للملفين: ناجح. `git diff --check`: `0`.
+- `tests/runner.php`: `EXIT=255`، مطابقة تامة لخط الأساس (`BulkEvaluationControllerTest 8/9`، `CD029CourseLinkingTest 2/3`، `CD037EvaluationLinkingTest 2/3`، `DescriptiveTemplatesTest 3/5`، `AuthTest 62/62`).
+- لالتقاط «قبل» أُعيدت النسخة السابقة مؤقتاً ثم استُرجعت النسخة الحالية ببصمة SHA-256 مطابقة (`Controller 44e008df…`، `View 618d158a…`).
+- حساب UAT المؤقت حُذف مع جلسته، والبصمة بعد التنظيف مطابقة تماماً لخط الأساس: users 10 / hash 5536baa948a9، password_history 1 / 1303cb29dfef، audit_logs 829، بلا صفوف UAT.
+
+### النسخ الاحتياطي والتراجع
+`docs/CD-043/backups/2026-12-01_change_password_alerts_unify/` — `app_Controllers_AuthController.php.before/after`، `app_Views_auth_change-password.php.before/after`، `fix_AuthController.diff`، `fix_change-password-view.diff`، قياسات قبل/بعد، UAT/الاختبارات، بصمات DB، `comparison.html`، ولقطات قبل/بعد لسطح المكتب والهاتف.
+
+**التراجع:** استعادة `app_Controllers_AuthController.php.before` و`app_Views_auth_change-password.php.before` وإزالة هذا القسم. لا تغيير DB. لا commit ولا push.
+
+---
+
+## 23) SIDEBAR-PROFILE-UNDER-ROLES-V1.0 — نقل رابط «حسابي» أسفل «الأدوار» بنفس المستوى
+
+**التاريخ:** 2026-12-01 | **النطاق:** `app/Views/layouts/sidebar.php` فقط؛ لا تغيير في الصفحة أو المسار أو المنطق أو قاعدة البيانات، ولا commit/push.
+
+### التغيير
+- حُذف عنصر «حسابي» من أعلى قائمة التنقل (بعد «لوحة التحكم») وأُضيف مباشرةً أسفل عنصر «الأدوار» داخل قائمة «الإدارة والنظام»، بنفس المستوى والصنف `sidebar-link` — أي ليس عنصراً فرعياً داخل «الأدوار».
+- أُضيف `$__isActive('/profile')` إلى شرط فتح قسم «الإدارة والنظام» تلقائياً، ليظهر الرابط النشط عند زيارة `/profile`.
+- بطاقة المستخدم العلوية (الصورة/الاسم/الدور) بقيت كما هي وتبقى رابطاً إلى `/profile` ومُحدَّدة عند زيارته، وتظل متاحة لكل المستخدمين المسجّلين حتى لو لم تظهر لهم قائمة «الإدارة والنظام».
+
+### التحقق
+- `php -l sidebar.php`: ناجح، و`git diff --check`: `0`، وبلا تغيير في CSS/JS.
+- تصيير الشريط بجلسة مدير حقيقية (قراءة فقط من DB) لمسار `/profile` أثبت:
+  - ترتيب العناصر داخل «الإدارة والنظام»: «المستخدمون» ← «الأدوار» ← «حسابي».
+  - «حسابي» أصبح `sidebar-link active`، والقسم `sidebar-category open`، وبطاقة المستخدم العلوية `sidebar-profile--active`.
+  - لم يبقَ لعنصر «حسابي» أي موضع آخر في قائمة التنقل (فقط بطاقة المستخدم العلوية).
+- رابط «حسابي» في القائمة الجديدة يظهر لمن يملك رؤية قسم «الإدارة والنظام» (Admin أو صلاحيات النظام/الأدوار)؛ بقية المستخدمين يصلون إلى `/profile` عبر بطاقة المستخدم العلوية.
+
+### النسخ الاحتياطي والتراجع
+`docs/CD-043/backups/2026-12-01_sidebar_profile_under_roles/` — `app_Views_layouts_sidebar.php.before/after` و`fix_sidebar_profile_order.diff`.
+
+**التراجع:** استعادة `app_Views_layouts_sidebar.php.before` وإزالة هذا القسم. لا تغيير DB. لا commit ولا push.

@@ -27,6 +27,8 @@ $router->post('logout', 'App\Controllers\AuthController@logout');
 $router->get('change-password', 'App\Controllers\AuthController@showChangePassword');
 $router->post('change-password', 'App\Controllers\AuthController@changePassword');
 $router->get('dashboard', 'App\Controllers\DashboardController@index');
+// PROFILE-V1.0 — صفحة «حسابي» للعرض فقط (بلا POST لتحديث الملف الشخصي).
+$router->get('profile', 'App\Controllers\ProfileController@show');
 
 // --- بند 15: الإشعارات (شاشة + تعليم كمقروء المفرد/الكل عبر POST محمي CSRF) ---
 $router->get('notifications', 'App\Controllers\NotificationController@index');

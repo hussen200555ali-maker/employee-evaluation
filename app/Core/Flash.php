@@ -17,6 +17,12 @@ class Flash {
     const FLASH_KEY = 'flash_messages';
 
     /**
+     * الرسائل التي تُعرض داخل مكانها المخصص في الصفحة (مثل لوحة سياسة كلمة المرور)
+     * ولا يجب طباعتها كتنبيه عام في الهيدر — يبقى وجودها في الجلسة للتوافق والاختبارات.
+     */
+    private const CONTEXTUAL_TYPES = ['password-policy'];
+
+    /**
      * تقوم بتعيين رسالة flash جديدة.
      *
      * @param string $message - نص الرسالة المراد عرضها.
@@ -50,6 +56,9 @@ class Flash {
     public static function display() {
         $messages = self::get();
         foreach ($messages as $flash) {
+            if (in_array($flash['type'], self::CONTEXTUAL_TYPES, true)) {
+                continue; // تُعرض من قِبل الصفحة نفسها داخل لوحة السياسة.
+            }
             echo '<div class="alert-message ' . htmlspecialchars($flash['type']) . '">
                     <i class="fas fa-info-circle"></i> ' . htmlspecialchars($flash['message']) . '
                   </div>';

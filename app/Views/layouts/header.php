@@ -21,7 +21,7 @@ use App\Core\Auth;
     <link rel="stylesheet" href="<?php echo APP_URL; ?>/public/libs/sweetalert2/dist/sweetalert2.min.css">
 
     <!-- Main Stylesheets -->
-    <link rel="stylesheet" href="<?php echo APP_URL; ?>/public/css/style.css?v=2.6">
+    <link rel="stylesheet" href="<?php echo APP_URL; ?>/public/css/style.css?v=2.7">
     <link rel="stylesheet" href="<?php echo APP_URL; ?>/public/css/modern-ui.css?v=2.2">
     <link rel="stylesheet" href="<?php echo APP_URL; ?>/public/css/product-ui.css?v=2.2">
     <link rel="stylesheet" href="<?php echo APP_URL; ?>/public/css/builder.css?v=2.0">
@@ -146,8 +146,8 @@ use App\Core\Auth;
                     </a>
                     <ul class="dropdown-menu dropdown-menu-end user-dropdown-menu" aria-labelledby="userMenuDropdown">
                         <li>
-                            <a class="dropdown-item" href="#">
-                                <i class="fas fa-user-edit fa-fw me-2"></i> تعديل الملف الشخصي
+                            <a class="dropdown-item" href="<?php echo APP_URL; ?>/profile">
+                                <i class="fas fa-user-circle fa-fw me-2"></i> حسابي
                             </a>
                         </li>
                         <li><hr class="dropdown-divider"></li>
