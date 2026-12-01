@@ -430,32 +430,7 @@ class EvaluationController extends Controller {
             return;
         }
 
-        // CD-029: ربط التقييم بالدورة/الورشة — إلزامي لـ employee_in_course/workshop
-        $targetType = $template['target_type'] ?? 'employee';
-        $contextType = null;
-        $contextId = null;
-        if ($targetType === 'employee_in_course') {
-            $contextId = (int)($_POST['context_course_id'] ?? 0);
-            if ($contextId < 1) {
-                Flash::set('يجب اختيار الدورة التدريبية قبل الحفظ.', 'error');
-                $this->redirect("/evaluations/{$evaluationId}/fill");
-                return;
-            }
-            $contextType = 'course';
-        } elseif ($targetType === 'employee_in_workshop') {
-            $contextId = (int)($_POST['context_workshop_id'] ?? 0);
-            if ($contextId < 1) {
-                Flash::set('يجب اختيار الورشة قبل الحفظ.', 'error');
-                $this->redirect("/evaluations/{$evaluationId}/fill");
-                return;
-            }
-            $contextType = 'workshop';
-        }
-        // حفظ context في التقييم إن وُجد
-        if ($contextType && $contextId) {
-            $this->saveEvaluationContext($evaluationId, $contextType, $contextId);
-        }
-
+        // BUG-4: validate descriptive overall grade BEFORE any DB write/context save.
         $manualGrade = null;
         $mode = $template['evaluation_mode'] ?? 'numeric';
         // DIR-TEMPLATE-BUILDER-COMPREHENSIVE-FIX-V1.0/2.1:
@@ -489,6 +464,32 @@ class EvaluationController extends Controller {
                 $this->redirect("/evaluations/{$evaluationId}/fill");
                 return;
             }
+        }
+
+        // CD-029: ربط التقييم بالدورة/الورشة — إلزامي لـ employee_in_course/workshop
+        $targetType = $template['target_type'] ?? 'employee';
+        $contextType = null;
+        $contextId = null;
+        if ($targetType === 'employee_in_course') {
+            $contextId = (int)($_POST['context_course_id'] ?? 0);
+            if ($contextId < 1) {
+                Flash::set('يجب اختيار الدورة التدريبية قبل الحفظ.', 'error');
+                $this->redirect("/evaluations/{$evaluationId}/fill");
+                return;
+            }
+            $contextType = 'course';
+        } elseif ($targetType === 'employee_in_workshop') {
+            $contextId = (int)($_POST['context_workshop_id'] ?? 0);
+            if ($contextId < 1) {
+                Flash::set('يجب اختيار الورشة قبل الحفظ.', 'error');
+                $this->redirect("/evaluations/{$evaluationId}/fill");
+                return;
+            }
+            $contextType = 'workshop';
+        }
+        // حفظ context في التقييم إن وُجد
+        if ($contextType && $contextId) {
+            $this->saveEvaluationContext($evaluationId, $contextType, $contextId);
         }
 
         $success = $evaluationModel->saveEvaluationResults($evaluationId, $results);
@@ -598,6 +599,41 @@ class EvaluationController extends Controller {
         try {
             $db = \App\Core\Database::getInstance();
             $evalModel = new Evaluation();
+
+            // BUG-4: validate descriptive overall grade BEFORE any DB write.
+            $template = (new Template())->getTemplateWithStructure($templateId);
+            if (!$template) {
+                $this->json(['error' => 'قالب التقييم غير موجود.'], 404);
+                return;
+            }
+            $mode = $template['evaluation_mode'] ?? 'numeric';
+            $manualGrade = null;
+            if ($mode === 'descriptive') {
+                $gradeId = (int)($_POST['final_grade_id'] ?? 0);
+                if ($gradeId > 0) {
+                    $gs = (new \App\Models\GradingScale())->findActiveById($gradeId);
+                    if ($gs) { $manualGrade = $gs; }
+                }
+                if (!$manualGrade) {
+                    $this->json(['error' => 'اختر تقديرًا عامًا صالحًا من سلم التقديرات النشط.'], 400);
+                    return;
+                }
+            }
+
+            // DIR-TEMPLATE-BUILDER-COMPREHENSIVE-FIX-V1.0/2.5:
+            // سياق الدورة/الورشة إلزامي لأنواع employee_in_course/workshop.
+            $targetType = $template['target_type'] ?? 'employee';
+            if ($targetType === 'employee_in_course') {
+                if ($contextId < 1 || $contextType !== 'course') {
+                    $this->json(['error' => 'يجب اختيار الدورة التدريبية قبل الحفظ.'], 400);
+                    return;
+                }
+            } elseif ($targetType === 'employee_in_workshop') {
+                if ($contextId < 1 || $contextType !== 'workshop') {
+                    $this->json(['error' => 'يجب اختيار الورشة قبل الحفظ.'], 400);
+                    return;
+                }
+            }
 
             if ($existingId > 0) {
                 // UPDATE existing draft
@@ -724,27 +760,10 @@ class EvaluationController extends Controller {
             // compute final score + finalize status
             $isUnit = false; // unified page is employee-only
             $nextStatus = $isUnit ? 'pending_review' : 'completed';
-            $template = (new Template())->getTemplateWithStructure($templateId);
-            $mode = $template['evaluation_mode'] ?? 'numeric';
-
-            // DIR-TEMPLATE-BUILDER-COMPREHENSIVE-FIX-V1.0/2.1:
-            // mixed = numeric always; overall_grade optional for mixed and must not override score.
-            // descriptive still requires overall grade (system result derived from selected grade).
-            $manualGrade = null;
+            // BUG-4: $template/$mode/$manualGrade validated before any DB write.
             $finalScore = null;
             if ($mode === 'descriptive') {
-                $gradeId = (int)($_POST['final_grade_id'] ?? 0);
-                if ($gradeId > 0) {
-                    $gs = (new \App\Models\GradingScale())->findActiveById($gradeId);
-                    if ($gs) {
-                        $manualGrade = $gs;
-                        $finalScore = (float)$gs->max_value;  // ★ ممتاز → 100.00
-                    }
-                }
-                if (!$manualGrade) {
-                    $this->json(['error' => 'اختر تقديرًا عامًا صالحًا من سلم التقديرات النشط.'], 400);
-                    return;
-                }
+                $finalScore = (float)$manualGrade->max_value;  // ★ ممتاز → 100.00
             } else {
                 // numeric/mixed: المتوسط المرجّح للأقسام (mixed رقمي دائمًا)
                 $finalScore = $evalModel->calculateFinalScore($evaluationId);

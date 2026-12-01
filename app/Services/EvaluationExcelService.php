@@ -458,6 +458,9 @@ final class EvaluationExcelService
                                 throw new RuntimeException('بيانات البرنامج غير مكتملة في الصف '.($payload['excel_row']??'?').'.');
                             }
                             $contextId=$this->findOrCreateProgram($contextType,$pTitle,$pBranch,$pDept,$pStart,$pEnd,$pResp,$userId,$branchMap,$departmentMap);
+                            if ($contextId <= 0) {
+                                throw new RuntimeException('تعذر تحديد/إنشاء سياق البرنامج للصف '.($payload['excel_row']??'?').'.');
+                            }
                             $payload['_context_id']=$contextId;
                         }
                     }

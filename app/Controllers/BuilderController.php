@@ -119,7 +119,7 @@ class BuilderController extends Controller {
         $criteriaStructure = $templateModel->buildStructureFromRequest($_POST);
 
         // 2. التحقق الذكي من صحة الأوزان (CD-023: يأخذ evaluation_mode بعين الاعتبار)
-        $validationError = $this->validateWeights($criteriaStructure, $evaluationMode);
+        $validationError = $this->validateWeights($criteriaStructure, $evaluationMode, $ttype);
         if ($validationError) {
             Flash::set($validationError, 'danger');
             // إعادة المستخدم إلى نفس الصفحة التي كان عليها (إنشاء أو تعديل)
@@ -195,7 +195,7 @@ class BuilderController extends Controller {
      * @param string $evaluationMode  'numeric' | 'descriptive' | 'mixed'
      * @return string|null رسالة الخطأ أو null إذا كانت الأوزان صحيحة
      */
-    private function validateWeights(array $criteriaStructure, string $evaluationMode): ?string {
+    private function validateWeights(array $criteriaStructure, string $evaluationMode, string $targetType = 'employee'): ?string {
         if (empty($criteriaStructure)) {
             return null; // لا يوجد شيء للتحقق منه
         }
@@ -219,10 +219,29 @@ class BuilderController extends Controller {
             return 'خطأ: لا يُسمح بإضافة "التقدير العام" إلا مرة واحدة في القالب.';
         }
 
-        // القالب الوصفي: لا شرط 100%، ولا شرط "التقدير العام"
-        // CD-040.3.1: التقدير العام أصبح «ناتج نظام» يظهر تلقائيًا — لا يُشترط وجوده كقسم
+        // DIR-TEMPLATE-BUILDER-COMPREHENSIVE-FIX-V1.0/2.2:
+        // الأقسام النصية (textarea/text/overall_grade) يجب أن يكون وزنها 0.
+        foreach ($criteriaStructure as $criterion) {
+            foreach ($criterion['sections'] ?? [] as $section) {
+                $type = $section['type'] ?? 'percentage';
+                if (in_array($type, ['textarea', 'text', 'overall_grade'], true)) {
+                    $weight = (float)($section['weight'] ?? 0);
+                    if ($weight > 0.01) {
+                        return 'الأقسام النصية (نص، نص طويل، تقدير عام) لا يمكن أن يكون لها وزن. يرجى ضبط وزنها إلى 0.';
+                    }
+                }
+            }
+        }
+
+        // DIR-TEMPLATE-BUILDER-COMPREHENSIVE-FIX-V1.0/2.3+2.4:
+        // وصفـي: موظف داخل دورة لا يشترط overall_grade (ديناميكي في واجهة الإدخال).
+        // وصفـي لأنواع أخرى يتطلب قسم overall_grade واحدًا على الأقل.
         if ($isDescriptive) {
-            return null;
+            $isEmployeeInCourse = ($targetType === 'employee_in_course');
+            if (!$isEmployeeInCourse && $overallGradeCount < 1) {
+                return 'التقييم الوصفي لهذا النوع يتطلب وجود قسم "التقدير العام".';
+            }
+            return null; // لا شرط 100% للوصفـي
         }
 
         // numeric / mixed: شرط 100% مع استثناء الأقسام النصية والتقدير العام
