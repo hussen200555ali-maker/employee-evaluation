@@ -1345,6 +1345,22 @@ public function isTemplateInUse($templateId) {
 }
 
 /**
+ * DIR-TEMPLATE-BUILDER-COMPREHENSIVE-FIX-V1.0/1.4:
+ * القفل ينطبق فقط على القوالب المستخدمة في تقييمات مكتملة (approved/completed).
+ */
+public function hasCompletedEvaluationsForTemplate($templateId): bool {
+    $this->db->query(
+        "SELECT COUNT(id) as count
+         FROM evaluations
+         WHERE template_id = :template_id
+           AND status IN ('approved', 'completed')"
+    );
+    $this->db->bind(':template_id', $templateId);
+    $result = $this->db->fetch();
+    return ($result && (int)$result->count > 0);
+}
+
+/**
  * =================================================================
  * دوال التقارير الإدارية
  * =================================================================

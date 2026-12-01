@@ -124,6 +124,7 @@ $router->get('reports/export/:id/:format', 'App\Controllers\ReportsController@ex
 // هذه المسارات تتعامل مع القوالب ككيانات، وتوجه إلى TemplateController.
 $router->get('templates', 'App\Controllers\TemplateController@index');
 $router->post('templates/delete', 'App\Controllers\TemplateController@destroy');
+$router->post('templates/duplicate', 'App\Controllers\TemplateController@duplicate');
 
 // --- 5.2: باني النماذج (تصميم وإنشاء وتعديل) ---
 // كل ما يتعلق بواجهة الباني يتم توجيهه إلى BuilderController.

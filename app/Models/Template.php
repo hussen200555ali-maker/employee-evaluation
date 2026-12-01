@@ -447,6 +447,82 @@ public function getTemplateWithStructure($id) {
         }
         return $this->findByScope($targetType, $unitScope);
     }
-// ...
+
+    /**
+     * DIR-TEMPLATE-BUILDER-COMPREHENSIVE-FIX-V1.0/1.5,1.6:
+     * نسخ قالب مع كامل هيكله (معايير/أقسام) إلى قالب جديد.
+     * النسخة تكون معطلة افتراضيًا (is_active=0) ما لم يُحدد خلاف ذلك.
+     */
+    public function duplicateTemplate(int $sourceTemplateId, int $userId, ?string $newName = null, int $isActive = 0) {
+        $source = $this->getTemplateWithStructure($sourceTemplateId);
+        if (!$source) {
+            return false;
+        }
+
+        $templateName = $newName !== null && trim($newName) !== ''
+            ? trim($newName)
+            : trim((string)($source['template_name'] ?? 'قالب')) . ' - نسخة';
+
+        $templateData = [
+            'template_name'        => $templateName,
+            'template_description' => (string)($source['template_description'] ?? ''),
+            'target_position_id'   => !empty($source['target_position_id']) ? (int)$source['target_position_id'] : null,
+            'target_type'          => (string)($source['target_type'] ?? 'employee'),
+            'evaluation_mode'      => (string)($source['evaluation_mode'] ?? 'numeric'),
+            'evaluation_frequency' => (string)($source['evaluation_frequency'] ?? 'yearly'),
+            'target_entity_id'     => !empty($source['target_entity_id']) ? (int)$source['target_entity_id'] : null,
+            'unit_scope'           => $source['unit_scope'] ?? null,
+            'is_active'            => $isActive ? 1 : 0,
+            'user_id'              => $userId,
+        ];
+
+        $criteriaStructure = [];
+        foreach (($source['criteria'] ?? []) as $criterion) {
+            $sections = [];
+            foreach (($criterion['sections'] ?? []) as $section) {
+                $optionsRaw = $section['evaluation_options'] ?? [];
+                if (is_string($optionsRaw)) {
+                    $decoded = json_decode($optionsRaw, true);
+                    $optionsRaw = is_array($decoded) ? $decoded : [];
+                } elseif (!is_array($optionsRaw)) {
+                    $optionsRaw = [];
+                }
+
+                $formulaConfig = $section['formula_config'] ?? null;
+                if (is_string($formulaConfig) && $formulaConfig !== '') {
+                    $decodedFormula = json_decode($formulaConfig, true);
+                    $formulaConfig = is_array($decodedFormula) ? $decodedFormula : null;
+                } elseif (!is_array($formulaConfig)) {
+                    $formulaConfig = null;
+                }
+
+                $sections[] = [
+                    'name'              => (string)($section['section_name'] ?? ''),
+                    'description'       => (string)($section['section_description'] ?? ''),
+                    'type'              => (string)($section['evaluation_type'] ?? 'percentage'),
+                    'weight'            => (float)($section['section_weight'] ?? 0),
+                    'min_value'         => $section['min_value'] ?? null,
+                    'max_value'         => $section['max_value'] ?? null,
+                    'options'           => $optionsRaw,
+                    'allow_notes'       => (int)($section['allow_notes'] ?? 1),
+                    'notes_required'    => (int)($section['notes_required'] ?? 0),
+                    'notes_placeholder' => (string)($section['notes_placeholder'] ?? 'اكتب ملاحظاتك هنا...'),
+                    'formula'           => (string)($formulaConfig['formula'] ?? ''),
+                    'formula_display'   => (string)($formulaConfig['display'] ?? ''),
+                    'readonly'          => !empty($formulaConfig['readonly']) ? 1 : 0,
+                    'auto_source'       => $formulaConfig['auto_source'] ?? null,
+                ];
+            }
+
+            $criteriaStructure[] = [
+                'name'        => (string)($criterion['criterion_name'] ?? ''),
+                'description' => (string)($criterion['criterion_description'] ?? ''),
+                'weight'      => (float)($criterion['criterion_weight'] ?? 0),
+                'sections'    => $sections,
+            ];
+        }
+
+        return $this->createTemplateWithStructure($templateData, $criteriaStructure);
+    }
 
 }

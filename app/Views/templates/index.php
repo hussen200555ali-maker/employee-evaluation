@@ -122,6 +122,13 @@ $tpModeLabels = ['numeric' => 'عددي', 'descriptive' => 'وصفي', 'mixed' =
                                 <i class="fas fa-drafting-compass"></i> الباني
                             </a>
                             <?php if ($tpCanManage): ?>
+                                <form method="POST" action="<?= APP_URL ?>/templates/duplicate" style="display:inline;">
+                                    <?= csrf_field() ?>
+                                    <input type="hidden" name="template_id" value="<?= (int)$template->id ?>">
+                                    <button type="submit" class="tp-btn tp-btn--ghost tp-btn--sm" title="نسخ القالب">
+                                        <i class="fas fa-copy"></i> نسخ
+                                    </button>
+                                </form>
                                 <button type="button"
                                         class="tp-btn tp-btn--danger tp-btn--sm tp-delete"
                                         data-id="<?= (int)$template->id ?>"

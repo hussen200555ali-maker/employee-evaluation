@@ -106,18 +106,24 @@ require_once APP_ROOT . '/app/Views/layouts/header-builder.php';
                     <div class="col-md-3">
 <!-- CD-026.2 UI active — skill في القائمة المنسدلة -->
                         <div class="form-floating">
-                            <?php $tt = $template['target_type'] ?? 'employee'; ?>
+                            <?php
+                            $tt = $template['target_type'] ?? 'employee';
+                            $tpApprovedTypes = [
+                                'employee' => 'موظف فردي عام',
+                                'employee_in_course' => 'موظف داخل دورة',
+                                'employee_in_workshop' => 'موظف داخل ورشة',
+                                'skill' => 'تقييم مهاري (skill)',
+                            ];
+                            ?>
                             <select class="form-select" id="target_type" name="target_type">
-                                <option value="employee" <?= $tt==='employee'?'selected':'' ?>>موظف فردي عام</option>
-                                <option value="employee_in_course" <?= $tt==='employee_in_course'?'selected':'' ?>>موظف داخل دورة</option>
-                                <option value="employee_in_workshop" <?= $tt==='employee_in_workshop'?'selected':'' ?>>موظف داخل ورشة</option>
-                                <option value="course" <?= $tt==='course'?'selected':'' ?>>دورة ككيان</option>
-                                <option value="workshop" <?= $tt==='workshop'?'selected':'' ?>>ورشة ككيان</option>
-                                <option value="unit" <?= $tt==='unit'?'selected':'' ?>>وحدة تنظيمية</option>
-                                <option value="admin" <?= $tt==='admin'?'selected':'' ?>>إداري/تنظيمي</option>
-                                <option value="skill" <?= $tt==='skill'?'selected':'' ?>>تقييم مهاري (skill)</option>
+                                <?php foreach ($tpApprovedTypes as $tpTypeValue => $tpTypeLabel): ?>
+                                    <option value="<?= htmlspecialchars($tpTypeValue, ENT_QUOTES) ?>" <?= $tt === $tpTypeValue ? 'selected' : '' ?>><?= htmlspecialchars($tpTypeLabel, ENT_QUOTES) ?></option>
+                                <?php endforeach; ?>
+                                <?php if (!isset($tpApprovedTypes[$tt])): ?>
+                                    <option value="<?= htmlspecialchars((string)$tt, ENT_QUOTES) ?>" selected><?= htmlspecialchars((string)$tt, ENT_QUOTES) ?> (نوع قديم - خارج النطاق)</option>
+                                <?php endif; ?>
                             </select>
-                            <label for="target_type">نوع القالب (8 أنواع)</label>
+                            <label for="target_type">نوع القالب (4 أنواع معتمدة)</label>
                         </div>
                     </div>
                     <div class="col-md-2">

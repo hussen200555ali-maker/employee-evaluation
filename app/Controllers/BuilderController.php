@@ -47,6 +47,17 @@ class BuilderController extends Controller {
             if (!$templateData) {
                 return (new \App\Controllers\ErrorController())->notFound();
             }
+
+            // DIR-TEMPLATE-BUILDER-COMPREHENSIVE-FIX-V1.0/1.4
+            // قفل التعديل المباشر للقوالب المستخدمة في تقييمات مكتملة (approved/completed).
+            $evaluationModel = new \App\Models\Evaluation();
+            if ($evaluationModel->hasCompletedEvaluationsForTemplate((int)$id)) {
+                $this->view('builder/locked', [
+                    'pageTitle' => 'قالب مقفل: ' . htmlspecialchars((string)$templateData['template_name']),
+                    'template'  => $templateData,
+                ]);
+                return;
+            }
             
             // تمرير الهيكل الكامل إلى JavaScript
             $formStructureJson = json_encode($templateData, JSON_UNESCAPED_UNICODE);
@@ -120,6 +131,36 @@ class BuilderController extends Controller {
         if (isset($_POST['template_id']) && !empty($_POST['template_id'])) {
             // --- حالة التحديث ---
             $templateId = (int)$_POST['template_id'];
+
+            // DIR-TEMPLATE-BUILDER-COMPREHENSIVE-FIX-V1.0/1.6
+            // إذا كان القالب مستخدمًا في تقييمات مكتملة، لا نعدّل الأصل؛ ننشئ نسخة جديدة بالتعديلات.
+            $evaluationModel = new \App\Models\Evaluation();
+            if ($evaluationModel->hasCompletedEvaluationsForTemplate($templateId)) {
+                $original = $templateModel->findById($templateId);
+                $originalName = trim((string)($original->template_name ?? ''));
+                $requestedName = trim((string)$templateData['template_name']);
+                if ($requestedName === '' || $requestedName === $originalName) {
+                    $requestedName = ($originalName !== '' ? $originalName : 'قالب') . ' - نسخة';
+                }
+                $templateData['template_name'] = $requestedName;
+                $templateData['is_active'] = 0; // النسخة معطلة افتراضيًا للمراجعة قبل التفعيل
+
+                $newId = $templateModel->createTemplateWithStructure($templateData, $criteriaStructure);
+                if ($newId) {
+                    Audit::log('TEMPLATE_DUPLICATE', (int)$newId, 'form_templates', [
+                        'source_template_id' => $templateId,
+                        'reason' => 'auto_copy_on_locked_template_save',
+                    ]);
+                    Flash::set('تم إنشاء نسخة جديدة من القالب. يمكنك تعديلها، والقالب الأصلي بقي كما هو.', 'warning');
+                    $this->redirect('/builder/edit/' . (int)$newId);
+                    return;
+                }
+
+                Flash::set('تعذر إنشاء نسخة جديدة من القالب المقفل. لم يتم تعديل القالب الأصلي.', 'danger');
+                $this->redirect('/builder/edit/' . $templateId);
+                return;
+            }
+
             if ($templateModel->updateTemplateWithStructure($templateId, $templateData, $criteriaStructure)) {
                 Audit::log('TEMPLATE_UPDATE', $templateId, 'form_templates');
                 Flash::set('تم تحديث القالب بنجاح!', 'success');

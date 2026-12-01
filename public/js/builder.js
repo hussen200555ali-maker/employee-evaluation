@@ -128,15 +128,17 @@ document.addEventListener('DOMContentLoaded', function() {
             notesPlaceholder: 'اكتب ملاحظاتك هنا...', 
             options: (sectionType === 'grade') ? [{ label: 'جيد', value: 100 }, { label: 'متوسط', value: 64 }, { label: 'ضعيف', value: 34 }] : [], 
             // CD-043 v40: النسبة المئوية لها نطاق افتراضي 0..100 مثلما يتوقع المحرك EvaluationCalculator
+            // DIR-TEMPLATE-BUILDER-COMPREHENSIVE-FIX-V1.0/1.2: numeric default 0-100; helper remains 0-999999 (calculation helper)
             min_value: (sectionType === 'numeric' || sectionType === 'helper' || sectionType === 'percentage') ? 0 : null,
-            max_value: (sectionType === 'numeric' || sectionType === 'helper') ? 999999 : (sectionType === 'percentage' ? 100 : null),
+            max_value: (sectionType === 'numeric' || sectionType === 'percentage') ? 100 : (sectionType === 'helper' ? 999999 : null),
             formula: (sectionType === 'formula') ? '' : null,
             formulaDisplay: (sectionType === 'formula') ? '' : null,
             readonly: (sectionType === 'formula' || sectionType === 'auto') ? true : false,
             autoSource: (sectionType === 'auto') ? 'employee_count' : null,
             isHelper: (sectionType === 'helper') ? true : false,
             // CD-023: خصائص القسم النصي
-            maxChars: (sectionType === 'textarea') ? 1000 : null,
+            // DIR-TEMPLATE-BUILDER-COMPREHENSIVE-FIX-V1.0/1.3: textarea default max chars 4000
+            maxChars: (sectionType === 'textarea') ? 4000 : null,
             required: (sectionType === 'textarea') ? false : null,
             // CD-023: خصائص التقدير العام — سلم التقديرات المختار
             scaleName: (sectionType === 'overall_grade') ? (gradingScaleNames[0] || 'السلم الخماسي') : null
