@@ -198,9 +198,10 @@
             <?php $answer=$answers[$section['id']]??null; $display=null; $notes=''; $cls='badge-na'; $sType=(string)($section['evaluation_type'] ?? ''); $isBadgeable = in_array($sType, ['grade','overall_grade','percentage','numeric','boolean','scale','multiple_choice'], true);
               if($answer){
                 if($section['evaluation_type']==='grade'){ $opts=json_decode($section['evaluation_options'],true); foreach($opts as $opt){ if((string)($opt['value']??'')===(string)$answer->raw_value || (string)($opt['label']??'')===(string)$answer->raw_value){ $display=$opt['label']; break; } } if($display===null && is_string($opts[0]??null)) $display=$answer->raw_value; }
+                elseif($section['evaluation_type']==='boolean'){ $bv=strtolower(trim((string)$answer->raw_value)); $display=in_array($bv,['1','1.0','100','true','yes','نعم'],true)?'نعم':(in_array($bv,['0','0.0','false','no','لا'],true)?'لا':(string)$answer->raw_value); }
                 else $display=$answer->raw_value;
                 $notes=$answer->notes ?? '';
-                $low=strtolower((string)$display); if($display!==null && (strpos($low,'ممتاز')!==false || $display==='طبق' || $display==='قرأ' || $display==='رفع' || $display==='إلتزم')) $cls='badge-excellent'; elseif($display!==null && (strpos($low,'جيد')!==false || $display==='96' || $display==='91')) $cls='badge-good'; elseif($display==='—' || $display===null) $cls='badge-na'; else $cls='badge-average';
+                $low=strtolower((string)$display); if($display!==null && (strpos($low,'ممتاز')!==false || $display==='طبق' || $display==='قرأ' || $display==='رفع' || $display==='إلتزم' || $display==='نعم')) $cls='badge-excellent'; elseif($display!==null && (strpos($low,'جيد')!==false || $display==='96' || $display==='91')) $cls='badge-good'; elseif($display==='—' || $display===null) $cls='badge-na'; elseif($display==='لا') $cls='badge-weak'; else $cls='badge-average';
               }
               // CD-043-EVAL-DOC-RESULT-V1.0-R2 — النمط الوصفي يعرض التقدير في البطاقة المستقلة فقط؛ لا يظهر كصف داخل الجدول لتجنب التكرار.
               if ($descriptiveCourse && $sType === 'overall_grade') {

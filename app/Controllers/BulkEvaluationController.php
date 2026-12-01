@@ -382,16 +382,16 @@ final class BulkEvaluationController extends Controller
                     $evaluationId = $this->createEvaluation($employeeId, $templateId, $evalDate, $evaluatorName, $evaluatorTitle, $evaluatorNote);
                     $this->saveResults($evaluationId, $results, $templateId);
 
-                    // CD-041: للقالب الوصفي — احترم final_grade_id لكل موظف
-                    // (saveResults يقرأ من $_POST في السابق، لكن bulkSave يستقبل JSON
-                    //  فلا $_POST — لذا نُحدّث التقدير يدويًا هنا)
+                    // DIR-TEMPLATE-BUILDER-COMPREHENSIVE-FIX-V1.0/BUG-1:
+                    // للقالب الوصفي فقط — احترم final_grade_id لكل موظف.
+                    // المختلط = رقمي دائمًا (Phase 2.1) ولا يجب أن يفرض max_value للتقدير.
                     $perEmpGradeId = (int)($item['final_grade_id'] ?? 0);
-                    if ($perEmpGradeId > 0) {
+                    if ($perEmpGradeId > 0 && $this->isDescriptiveTemplate($templateId)) {
                         $gs = (new \App\Models\GradingScale())->findActiveById($perEmpGradeId);
                         if ($gs) {
                             (new \App\Models\Evaluation())->updateScoreGradeAndStatus(
                                 $evaluationId,
-                                (float)$gs->max_value,        // final_score = max_value
+                                (float)$gs->max_value,        // final_score = max_value (descriptive only)
                                 $gs->grade_label,              // final_grade_label
                                 (float)$gs->numeric_value,
                                 'completed'
@@ -683,6 +683,7 @@ final class BulkEvaluationController extends Controller
         $db->query('SELECT evaluation_mode FROM form_templates WHERE id = :id');
         $db->bind(':id', $templateId);
         $tpl = $db->fetch();
-        return $tpl && ($tpl->evaluation_mode === 'descriptive' || $tpl->evaluation_mode === 'mixed');
+        // DIR-TEMPLATE-BUILDER-COMPREHENSIVE-FIX-V1.0/BUG-1: mixed = numeric always.
+        return $tpl && ($tpl->evaluation_mode === 'descriptive');
     }
 }

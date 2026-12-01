@@ -417,8 +417,9 @@ class EvaluationController extends Controller {
 
         $evaluationModel = new Evaluation();
         $evaluation = $evaluationModel->findById($evaluationId);
-        if (!$evaluation || $evaluation->status !== 'draft' || !$this->canEditAssignedEvaluation($evaluation)) {
-            Flash::set('لا يمكنك حفظ هذا التقييم لأنه غير مسند إليك أو لم يعد مسودة.', 'error');
+        $editableStatuses = ['draft', 'pending_review', 'approved', 'completed'];
+        if (!$evaluation || !in_array((string)$evaluation->status, $editableStatuses, true) || !$this->canEditAssignedEvaluation($evaluation)) {
+            Flash::set('لا يمكنك حفظ هذا التقييم لأنه غير مسند إليك أو حالته لا تسمح بالتعديل.', 'error');
             $this->redirect('/dashboard');
             return;
         }
@@ -605,8 +606,9 @@ class EvaluationController extends Controller {
                     $this->json(['error' => 'التقييم غير موجود'], 404);
                     return;
                 }
-                if ($evaluation->status !== 'draft') {
-                    $this->json(['error' => 'لا يمكن تعديل تقييم غير مسودة'], 400);
+                $editableStatuses = ['draft', 'pending_review', 'approved', 'completed'];
+                if (!in_array((string)$evaluation->status, $editableStatuses, true)) {
+                    $this->json(['error' => 'لا يمكن تعديل تقييم في هذه الحالة'], 400);
                     return;
                 }
                 if (!$this->canEditAssignedEvaluation($evaluation)) {
@@ -985,19 +987,17 @@ class EvaluationController extends Controller {
             return;
         }
 
-        // نستخدم دالة updateScoreAndStatus لتغيير الحالة وإعادة تعيين الدرجة إلى NULL
-        if ($evaluationModel->updateScoreAndStatus($evaluationId, null, 'draft')) {
-            Audit::log('EVALUATION_REOPENED', $evaluationId, 'evaluations', [
-                'confirm_mixed_recalc' => $confirmMixedRecalc ? 1 : 0,
-                'template_mode' => $mode,
-            ]);
-            Flash::set('تم إعادة فتح التقييم. يمكنك الآن تعديله.', 'info');
-            // توجيه المستخدم مباشرة إلى صفحة التعبئة
-            $this->redirect("/evaluations/{$evaluationId}/fill");
-        } else {
-            Flash::set('حدث خطأ أثناء إعادة فتح التقييم.', 'error');
-            $this->redirect('/evaluations');
-        }
+        // DIR-TEMPLATE-BUILDER-COMPREHENSIVE-FIX-V1.0/BUG-3 (Decision 1):
+        // لا نغيّر الحالة ولا نمسح النتيجة عند إعادة الفتح. التغيير يعتمد فقط عند الحفظ.
+        Audit::log('EVALUATION_REOPENED', $evaluationId, 'evaluations', [
+            'confirm_mixed_recalc' => $confirmMixedRecalc ? 1 : 0,
+            'template_mode' => $mode,
+            'preserve_score' => true,
+            'previous_status' => (string)$evaluation->status,
+        ]);
+        Flash::set('تم فتح التقييم للتعديل. التغييرات لن تُعتمد حتى تضغط حفظ.', 'info');
+        // توجيه المستخدم مباشرة إلى صفحة التعبئة
+        $this->redirect("/evaluations/{$evaluationId}/fill");
 
 }
  /**
