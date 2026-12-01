@@ -37,13 +37,9 @@ final class EvaluationCalculator
             return $score === null ? 0.0 : round($score, 2);
         }
 
-        // Mixed: if a grade was chosen, use its max_value; otherwise numeric.
-        if ($mode === 'mixed' && !empty($evaluation->final_grade_label)) {
-            $score = self::gradeMaxValue((string) $evaluation->final_grade_label, $template);
-            if ($score !== null) { return round($score, 2); }
-        }
-
-        // Numeric: weighted average over sections (skip text/textarea/overall_grade).
+        // DIR-TEMPLATE-BUILDER-COMPREHENSIVE-FIX-V1.0/2.1:
+        // Mixed = numeric always (SRS alignment). overall_grade must not override final_score.
+        // Numeric/mixed: weighted average over sections (skip text/textarea/overall_grade).
         $db->query('SELECT section_id, normalized_score FROM evaluation_answers WHERE evaluation_id = :id');
         $db->bind(':id', $evaluationId);
         $answers = $db->fetchAll(\PDO::FETCH_KEY_PAIR);

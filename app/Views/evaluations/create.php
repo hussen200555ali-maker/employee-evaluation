@@ -836,16 +836,23 @@ function cd040_onTemplate(id){
   else if(target==='employee_in_workshop'||target==='workshop'){cd040_loadPrograms('workshop');}
   else{document.getElementById('programCard').style.display='none';}
   var gradeCard=document.getElementById('manualGradeCard');
-  var showGrade=(mode==='descriptive'||mode==='mixed');
+  // DIR-TEMPLATE-BUILDER-COMPREHENSIVE-FIX-V1.0/2.1:
+  // mixed = numeric always; overall grade card is shown for descriptive only.
+  var showGrade=(mode==='descriptive');
   gradeCard.style.display=showGrade?'block':'none';
   if(showGrade){
     var desc=document.getElementById('overallGradeDesc');
+    var label=document.querySelector('label[for="finalGradeSelect"]');
+    if(label){ label.innerHTML='⭐ اختر تقديرك العام <span class="cd040-req">*</span>'; }
     if(desc){
       if(target==='employee_in_course'||target==='course'){ desc.textContent='قيّم استفادة الموظف من الدورة التدريبية — التقدير العام هو النتيجة النهائية التي تُحفظ في التقييم.'; }
       else if(target==='employee_in_workshop'||target==='workshop'){ desc.textContent='قيّم استفادة الموظف من الورشة — التقدير العام هو النتيجة النهائية التي تُحفظ في التقييم.'; }
       else { desc.textContent='اختر تقييمك النهائي لأداء الموظف — يُحفظ مباشرةً كدرجة نهائية في التقييم.'; }
     }
     cd040_onGradeChange(document.getElementById('finalGradeSelect'));
+  } else {
+    var gs=document.getElementById('finalGradeSelect');
+    if(gs){ gs.value=''; cd040_onGradeChange(gs); }
   }
   fetch(CD040_APP_URL+'/api/templates/'+id+'/schema').then(function(r){return r.json();}).then(function(sch){cd040_currentSchema=sch;cd040_renderCriteria(sch);}).catch(function(err){document.getElementById('criteriaStack').innerHTML='<div class="cd040-placeholder" style="color:#c62828">تعذّر تحميل بنية القالب</div>';});
 }

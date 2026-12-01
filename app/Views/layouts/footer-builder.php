@@ -26,7 +26,7 @@
   
     <!-- 2. ملف الجافاسكريبت الخاص بالباني (يتم تحميله أخيراً) -->
     <!-- CD-043 v42: رقم إصدار لمنع المتصفح من استخدام نسخة مؤقتة قديمة من builder.js -->
-    <script src="<?php echo APP_URL; ?>/public/js/builder.js?v=41"></script>
+    <script src="<?php echo APP_URL; ?>/public/js/builder.js?v=42"></script>
 
 </body>
 </html>

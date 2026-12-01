@@ -457,7 +457,10 @@ class EvaluationController extends Controller {
 
         $manualGrade = null;
         $mode = $template['evaluation_mode'] ?? 'numeric';
-        if (in_array($mode, ['descriptive', 'mixed'], true)) {
+        // DIR-TEMPLATE-BUILDER-COMPREHENSIVE-FIX-V1.0/2.1:
+        // mixed = numeric always; overall_grade is optional for mixed and must not block/override scoring.
+        // descriptive still requires an overall grade.
+        if ($mode === 'descriptive') {
             // CD-023: أولاً، ابحث عن إجابة قسم "التقدير العام" في النتائج
             $overallGradeAnswer = $this->extractOverallGradeAnswer($template, $results);
             if ($overallGradeAnswer !== null) {
@@ -722,12 +725,12 @@ class EvaluationController extends Controller {
             $template = (new Template())->getTemplateWithStructure($templateId);
             $mode = $template['evaluation_mode'] ?? 'numeric';
 
-            // CD-040.3: التقدير العام «ناتج نظام» — للوصفي/المختلط:
-            // final_score = max_value للدرجة المختارة من grading_scales (مثلاً ممتاز→100)
-            // grade_label يُحفظ مباشرة في evaluations. لا اعتماد على evaluation_answers.
+            // DIR-TEMPLATE-BUILDER-COMPREHENSIVE-FIX-V1.0/2.1:
+            // mixed = numeric always; overall_grade optional for mixed and must not override score.
+            // descriptive still requires overall grade (system result derived from selected grade).
             $manualGrade = null;
             $finalScore = null;
-            if (in_array($mode, ['descriptive', 'mixed'], true)) {
+            if ($mode === 'descriptive') {
                 $gradeId = (int)($_POST['final_grade_id'] ?? 0);
                 if ($gradeId > 0) {
                     $gs = (new \App\Models\GradingScale())->findActiveById($gradeId);
@@ -736,12 +739,12 @@ class EvaluationController extends Controller {
                         $finalScore = (float)$gs->max_value;  // ★ ممتاز → 100.00
                     }
                 }
-                // للقالب المختلط: إن لم يُختر تقدير، احسب من الأقسام الرقمية
-                if ($finalScore === null && $mode === 'mixed') {
-                    $finalScore = $evalModel->calculateFinalScore($evaluationId);
+                if (!$manualGrade) {
+                    $this->json(['error' => 'اختر تقديرًا عامًا صالحًا من سلم التقديرات النشط.'], 400);
+                    return;
                 }
             } else {
-                // numeric: المتوسط المرجّح للأقسام
+                // numeric/mixed: المتوسط المرجّح للأقسام (mixed رقمي دائمًا)
                 $finalScore = $evalModel->calculateFinalScore($evaluationId);
             }
 
@@ -946,13 +949,48 @@ class EvaluationController extends Controller {
         }
 
         Auth::enforce('evaluations.edit'); // صلاحية جديدة للتعديل
+        if (!Auth::validateCsrfToken($_POST['_token'] ?? $_POST['csrf_token'] ?? null)) {
+            Flash::set('رمز الحماية غير صالح أو منتهي. يرجى تحديث الصفحة والمحاولة مرة أخرى.', 'danger');
+            $this->redirect('/evaluations');
+            return;
+        }
 
-        $evaluationId = (int)$_POST['evaluation_id'];
+        $evaluationId = (int)($_POST['evaluation_id'] ?? 0);
+        $confirmMixedRecalc = (string)($_POST['confirm_mixed_recalc'] ?? '0') === '1';
 
         $evaluationModel = new Evaluation();
+        $evaluation = $evaluationModel->findById($evaluationId);
+        if (!$evaluation) {
+            Flash::set('التقييم المطلوب غير موجود.', 'error');
+            $this->redirect('/evaluations');
+            return;
+        }
+
+        // DIR-TEMPLATE-BUILDER-COMPREHENSIVE-FIX-V1.0/2.1/D1:
+        // التقييمات المختلطة المعاد فتحها بعد 2.1 ستُحسب بالمنطق الرقمي الجديد.
+        $template = (new Template())->getTemplateWithStructure((int)$evaluation->template_id);
+        $mode = (string)($template['evaluation_mode'] ?? 'numeric');
+        $isCompletedMixed = ($mode === 'mixed' && in_array((string)$evaluation->status, ['approved', 'completed'], true));
+        if ($isCompletedMixed && !$confirmMixedRecalc) {
+            Flash::set('تنبيه: هذا تقييم مختلط. عند إعادة الفتح والحفظ سيُعاد حساب النتيجة بالمنطق الرقمي الجديد، ولن تُستعاد النتيجة السابقة تلقائيًا. يرجى التأكيد للمتابعة.', 'warning');
+            $referer = (string)($_SERVER['HTTP_REFERER'] ?? '');
+            $appUrl = (string)(defined('APP_URL') ? APP_URL : '');
+            if ($referer !== '' && $appUrl !== '' && strpos($referer, $appUrl) === 0) {
+                $path = substr($referer, strlen($appUrl));
+                if ($path === '' || $path[0] !== '/') { $path = '/' . ltrim($path, '/'); }
+                $this->redirect($path);
+            } else {
+                $this->redirect('/evaluations/' . $evaluationId . '/show');
+            }
+            return;
+        }
+
         // نستخدم دالة updateScoreAndStatus لتغيير الحالة وإعادة تعيين الدرجة إلى NULL
         if ($evaluationModel->updateScoreAndStatus($evaluationId, null, 'draft')) {
-            Audit::log('EVALUATION_REOPENED', $evaluationId, 'evaluations');
+            Audit::log('EVALUATION_REOPENED', $evaluationId, 'evaluations', [
+                'confirm_mixed_recalc' => $confirmMixedRecalc ? 1 : 0,
+                'template_mode' => $mode,
+            ]);
             Flash::set('تم إعادة فتح التقييم. يمكنك الآن تعديله.', 'info');
             // توجيه المستخدم مباشرة إلى صفحة التعبئة
             $this->redirect("/evaluations/{$evaluationId}/fill");
