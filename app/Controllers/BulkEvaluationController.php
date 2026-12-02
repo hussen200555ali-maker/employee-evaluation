@@ -275,6 +275,13 @@ final class BulkEvaluationController extends Controller
             return;
         }
 
+        // BUG-4 (hardening): descriptive grade must be valid BEFORE any DB write.
+        $finalGradeId = (int)($_POST['final_grade_id'] ?? 0);
+        if ($this->isDescriptiveTemplate($templateId) && !$this->hasValidDescriptiveGrade($results, $finalGradeId)) {
+            $this->json(['error' => 'التقييم الوصفي يتطلب تقديرًا عامًا صالحًا من سلم التقديرات النشط.'], 400);
+            return;
+        }
+
         $db->beginTransaction();
         try {
             $evaluationId = $this->createEvaluation($employeeId, $templateId, $evalDate, $evaluatorName, $evaluatorTitle, $evaluatorNote);
@@ -298,7 +305,7 @@ final class BulkEvaluationController extends Controller
                 'message'       => 'تم حفظ التقييم بنجاح',
             ]);
         } catch (\Throwable $e) {
-            if ($db->inTransaction()) { $db->rollBack(); }
+            if ($db->getPdo()->inTransaction()) { $db->rollBack(); }
             $this->json(['error' => 'فشل الحفظ: ' . $e->getMessage()], 500);
         }
     }
@@ -356,6 +363,8 @@ final class BulkEvaluationController extends Controller
             ($tplTargetType === 'employee_in_course' && $bulkContextType === 'course') ||
             ($tplTargetType === 'employee_in_workshop' && $bulkContextType === 'workshop')
         ));
+        // BUG-4 (hardening): descriptive templates need a valid overall grade per row.
+        $isDescriptiveTpl = $this->isDescriptiveTemplate($templateId);
 
         // CD-042: إزالة تكرار الموظف داخل الطلب نفسه
         $seenEmp = [];
@@ -395,9 +404,19 @@ final class BulkEvaluationController extends Controller
                     continue;
                 }
 
+                // BUG-4 (hardening): reject the row BEFORE any DB write when the
+                // descriptive overall grade is missing/invalid.
+                $perEmpGradeId = (int)($item['final_grade_id'] ?? 0);
+                if ($isDescriptiveTpl && !$this->hasValidDescriptiveGrade($results, $perEmpGradeId)) {
+                    $msg = 'التقييم الوصفي يتطلب تقديرًا عامًا صالحًا من سلم التقديرات النشط.';
+                    $errors[] = "{$empName}: {$msg}";
+                    $errorItems[] = ['employee_id' => $employeeId, 'name' => $empName, 'message' => $msg];
+                    continue;
+                }
+
                 // SAVEPOINT per employee (rollback جزئي)
                 $sp = 'sp_emp_' . $employeeId;
-                $db->query('SAVEPOINT ' . $sp);
+                $db->query('SAVEPOINT ' . $sp)->execute();
 
                 // CD-042: منع التكرار (context-aware)
                 $existingId = $evalModel->findExistingForEmployeeTemplateDate(
@@ -405,7 +424,7 @@ final class BulkEvaluationController extends Controller
                     $bulkContextId, $bulkContextType
                 );
                 if ($existingId) {
-                    $db->query('RELEASE SAVEPOINT ' . $sp);
+                    $db->query('RELEASE SAVEPOINT ' . $sp)->execute();
                     $skipped[] = ['employee_id' => $employeeId, 'name' => $empName, 'evaluation_id' => $existingId, 'date' => $evalDate];
                     $errors[] = "{$empName}: يوجد تقييم مسبق (#{$existingId}) بنفس القالب والتاريخ" . ($bulkContextId > 0 ? ' والبرنامج' : '');
                     continue;
@@ -458,7 +477,7 @@ final class BulkEvaluationController extends Controller
                     $saved++;
                     $savedItems[] = ['employee_id' => $employeeId, 'name' => $empName, 'evaluation_id' => $evaluationId];
                 } catch (\PDOException $e) {
-                    $db->query('ROLLBACK TO SAVEPOINT ' . $sp);
+                    $db->query('ROLLBACK TO SAVEPOINT ' . $sp)->execute();
                     if (isset($e->errorInfo[1]) && (int)$e->errorInfo[1] === 1062) {
                         $exId = $evalModel->findExistingForEmployeeTemplateDate($employeeId, $templateId, $evalDate, $bulkContextId, $bulkContextType);
                         $skipped[] = ['employee_id' => $employeeId, 'name' => $empName, 'evaluation_id' => $exId, 'date' => $evalDate];
@@ -469,7 +488,7 @@ final class BulkEvaluationController extends Controller
                     $errorItems[] = ['employee_id' => $employeeId, 'name' => $empName, 'message' => $e->getMessage()];
                     continue;
                 } catch (\Throwable $e) {
-                    $db->query('ROLLBACK TO SAVEPOINT ' . $sp);
+                    $db->query('ROLLBACK TO SAVEPOINT ' . $sp)->execute();
                     $errors[] = "{$empName}: " . $e->getMessage();
                     $errorItems[] = ['employee_id' => $employeeId, 'name' => $empName, 'message' => $e->getMessage()];
                     continue;
@@ -736,5 +755,50 @@ final class BulkEvaluationController extends Controller
         $tpl = $db->fetch();
         // DIR-TEMPLATE-BUILDER-COMPREHENSIVE-FIX-V1.0/BUG-1: mixed = numeric always.
         return $tpl && ($tpl->evaluation_mode === 'descriptive');
+    }
+
+    /**
+     * BUG-4 (hardening): true only when a descriptive evaluation carries a valid
+     * overall grade (active grading-scale id or a known grade label).
+     */
+    private function hasValidDescriptiveGrade(array $results, int $finalGradeId = 0): bool
+    {
+        $gsModel = new \App\Models\GradingScale();
+
+        $candidateId = $finalGradeId > 0
+            ? $finalGradeId
+            : (int)($results['final_grade_id'] ?? $_POST['final_grade_id'] ?? 0);
+        if ($candidateId > 0 && $gsModel->findActiveById($candidateId)) {
+            return true;
+        }
+
+        $labels = [];
+        if (!empty($results['grade_label'])) {
+            $labels[] = (string)$results['grade_label'];
+        }
+        foreach ($results as $value) {
+            if (is_array($value) && !empty($value['grade_label'])) {
+                $labels[] = (string)$value['grade_label'];
+            }
+        }
+        $fallback = (string)($_POST['final_grade_label'] ?? '');
+        if ($fallback !== '') {
+            $labels[] = $fallback;
+        }
+        if (empty($labels)) {
+            return false;
+        }
+
+        foreach ($gsModel->getActive() as $grade) {
+            if ((float)$grade->max_value <= 0) {
+                continue;
+            }
+            foreach ($labels as $label) {
+                if ((string)$grade->grade_label === $label) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 }
