@@ -517,13 +517,17 @@ final class EvaluationExcelService
                 }
                 // CD-043 ضمانة 1: النتيجة النهائية للدورة الوصفية = التقدير العام.
                 $overallLabel=trim((string)($payload['overall_grade_label']??''));
-                if($overallLabel!=='' && (string)($template['evaluation_mode']??'general')==='descriptive'){
-                    $gradeValue=$this->lookupGradeValue($overallLabel,$sections);
-                    $pdo->prepare('UPDATE evaluations SET final_grade_label=:label, final_grade_value=:val, updated_at=NOW() WHERE id=:id')
-                        ->execute(['label'=>$overallLabel,'val'=>$gradeValue,'id'=>$evaluationId]);
+                $isDescriptive = (string)($template['evaluation_mode']??'general') === 'descriptive';
+                if($overallLabel!=='' && $isDescriptive){
+                    $gradeRow=$this->lookupGradeRow($overallLabel,$sections);
+                    $gradeValue=$gradeRow ? (float)$gradeRow['numeric_value'] : $this->lookupGradeValue($overallLabel,$sections);
+                    $final=$gradeRow ? (float)$gradeRow['max_value'] : (float)\App\Services\EvaluationCalculator::calculate($evaluationId);
+                    $pdo->prepare('UPDATE evaluations SET final_score=:score, final_grade_label=:label, final_grade_value=:val, status="completed", updated_at=NOW() WHERE id=:id')
+                        ->execute(['score'=>$final,'label'=>$overallLabel,'val'=>$gradeValue,'id'=>$evaluationId]);
+                } else {
+                    $final=$this->calculateFinalScore($evaluationId,$templateId);
+                    (new \App\Models\Evaluation())->updateScoreAndStatus($evaluationId, $final, 'completed');
                 }
-                $final=$this->calculateFinalScore($evaluationId,$templateId);
-                $pdo->prepare('UPDATE evaluations SET final_score=:score, status="completed", updated_at=NOW() WHERE id=:id')->execute(['score'=>$final,'id'=>$evaluationId]);
                 $pdo->prepare('INSERT INTO audit_logs (user_id, action, entity_type, entity_id, details, ip_address) VALUES (:user_id, "EVALUATION_EXCEL_IMPORTED", "evaluations", :evaluation_id, :details, :ip)')->execute(['user_id'=>$userId,'evaluation_id'=>$evaluationId,'details'=>json_encode(['batch_id'=>$batchId,'target_type'=>$targetType,'emp_code'=>$empCode,'evaluation_date'=>$evaluationDate],JSON_UNESCAPED_UNICODE),'ip'=>$_SERVER['REMOTE_ADDR']??null]);
                 $committedEvaluations++;
             }
@@ -1054,6 +1058,23 @@ final class EvaluationExcelService
             $row=$q->fetch(PDO::FETCH_ASSOC);
             return $row ? round((float)$row['numeric_value'],2) : 0.0;
         } catch(\Throwable $e) { return 0.0; }
+    }
+    private function lookupGradeRow(string $label, array $sections): ?array
+    {
+        $scaleName = null;
+        foreach ($sections as $section) {
+            if (($section['evaluation_type'] ?? '') === 'overall_grade') { $scaleName = $section['scale_name'] ?? null; break; }
+        }
+        try {
+            $sql='SELECT grade_label, numeric_value, max_value FROM grading_scales WHERE grade_label=:label AND is_active=1';
+            $params=['label'=>$label];
+            if($scaleName!==null&&$scaleName!==''){ $sql.=' AND scale_name=:scale'; $params['scale']=$scaleName; }
+            $sql.=' ORDER BY sort_order ASC, id ASC LIMIT 1';
+            $q=$this->database->getPdo()->prepare($sql);
+            $q->execute($params);
+            $row=$q->fetch(\PDO::FETCH_ASSOC);
+            return $row ?: null;
+        } catch(\Throwable $e) { return null; }
     }
     private function calculateFinalScore(int $evaluationId, int $templateId): float
     {
