@@ -103,7 +103,17 @@ document.addEventListener('DOMContentLoaded', function() {
         if (!criterion) return;
 
         // CD-023: "التقدير العام" لا يُسمح بإضافته أكثر من مرة في القالب
+                const _modeNow = (document.getElementById('evaluation_mode') || {}).value || 'general';
+        if (_modeNow === 'descriptive' && !['text','textarea'].includes(sectionType)) {
+            alert('في النمط الوصفي يُسمح فقط بالأقسام النصية (نص/نص طويل).');
+            return;
+        }
         if (sectionType === 'overall_grade') {
+            alert('قسم التقدير العام لم يعد يُضاف داخل القالب. يتم اختياره ديناميكياً عند إدخال التقييم.');
+            return;
+        }
+
+if (sectionType === 'overall_grade') {
             const exists = formStructure.criteria.some(c =>
                 (c.sections || []).some(s => s.sectionType === 'overall_grade')
             );
@@ -535,7 +545,7 @@ function handleManualWeightChange(id, newWeight, isCriterion) {
             builderForm.addEventListener('submit', function(e) {
                 updateHiddenFields();
                 // CD-023: التحقق يعتمد على evaluation_mode
-                const evalMode = (document.getElementById('evaluation_mode') || {}).value || 'numeric';
+                const evalMode = (document.getElementById('evaluation_mode') || {}).value || 'general';
                 const nonWeightedTypes = ['helper', 'textarea', 'text', 'overall_grade'];
                 const isNonWeighted = (s) => nonWeightedTypes.indexOf(s.sectionType) !== -1;
 

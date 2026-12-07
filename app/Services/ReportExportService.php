@@ -1381,7 +1381,7 @@ final class ReportExportService
 
         // 3) معايير التقييم — النمط الوصفي (موظف داخل دورة) يُلغي عمود «ملاحظات» ويوسع «الوصف» للمساحة الكاملة
         $sectionNum = $hasProgram ? 3 : 2;
-        $descriptiveCourse = ($template['target_type'] ?? '') === 'employee_in_course' && ($template['evaluation_mode'] ?? '') === 'descriptive';
+        $descriptiveCourse = (($template['evaluation_mode'] ?? 'general') === 'descriptive');
         $descHeader = $descriptiveCourse ? 'الوصف' : 'المستوى';
         $html .= $this->buildAttachSectionHead($sectionNum, 'معايير التقييم');
         $tableHead = $descriptiveCourse

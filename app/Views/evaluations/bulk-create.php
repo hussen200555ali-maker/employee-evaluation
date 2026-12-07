@@ -241,7 +241,7 @@ $cd041_scales_json    = json_encode($gradingScales ?? [], JSON_UNESCAPED_UNICODE
             <select id="cd041-template" class="cd041-sel" style="display:none">
                 <option value="">— اختر القالب —</option>
                 <?php foreach ($cd041_picker_templates as $tpl): ?>
-                    <option value="<?= (int)$tpl->id ?>" data-mode="<?= htmlspecialchars($tpl->evaluation_mode ?? 'numeric', ENT_QUOTES) ?>" data-target="<?= htmlspecialchars($tpl->target_type ?? 'employee', ENT_QUOTES) ?>"><?= htmlspecialchars($tpl->template_name ?? '', ENT_QUOTES) ?></option>
+                    <option value="<?= (int)$tpl->id ?>" data-mode="<?= htmlspecialchars((in_array(($tpl->evaluation_mode ?? 'general'),['numeric','mixed'],true)?'general':($tpl->evaluation_mode ?? 'general')), ENT_QUOTES) ?>" data-target="<?= htmlspecialchars($tpl->target_type ?? 'employee', ENT_QUOTES) ?>"><?= htmlspecialchars($tpl->template_name ?? '', ENT_QUOTES) ?></option>
                 <?php endforeach; ?>
             </select>
             <input type="hidden" id="cd041-template-hidden">
@@ -296,7 +296,7 @@ $cd041_scales_json    = json_encode($gradingScales ?? [], JSON_UNESCAPED_UNICODE
                     if(String(carrier.options[i].value)===String(tpl.id)){ opt=carrier.options[i]; break; }
                   }
                   if(!opt){ opt=document.createElement('option'); opt.value=String(tpl.id); carrier.appendChild(opt); }
-                  opt.setAttribute('data-mode',tpl.evaluation_mode||'numeric');
+                  opt.setAttribute('data-mode',(tpl.evaluation_mode==='numeric'||tpl.evaluation_mode==='mixed')?'general':(tpl.evaluation_mode||'general'));
                   opt.setAttribute('data-target',tpl.target_type||'employee');
                   opt.textContent=tpl.template_name;
                   carrier.value=String(tpl.id);
@@ -590,7 +590,7 @@ document.getElementById('cd041-template').addEventListener('change', function(){
     fetch(CD041_APP_URL+'/api/templates/'+id+'/schema').then(function(r){return r.json();}).then(function(s){
         cd041_template = s;
         cd041_template.target_type = opt.getAttribute('data-target') || 'employee';
-        cd041_template.evaluation_mode = s.evaluation_mode || opt.getAttribute('data-mode') || 'numeric';
+        cd041_template.evaluation_mode = s.evaluation_mode || opt.getAttribute('data-mode') || 'general'; if(cd041_template.evaluation_mode==='general') cd041_template.evaluation_mode='general';
         cd041_columns = [];
         (s.criteria||[]).forEach(function(c){
             (c.sections||[]).forEach(function(sec){
@@ -604,7 +604,7 @@ document.getElementById('cd041-template').addEventListener('change', function(){
         var pw = document.getElementById('cd041-prog-wrap');
         if(ctx){ pw.classList.add('open'); cd041_loadPrograms(ctx); }
         else { pw.classList.remove('open'); cd041_program=null; }
-        var desc = (cd041_template.evaluation_mode==='descriptive');
+        var desc = ((cd041_template.evaluation_mode==='descriptive'));
         document.getElementById('cd041-grade-tool').style.display = desc?'':'none';
         cd041_buildGradeAllSel();
         cd041_renderMatrix();
@@ -921,7 +921,7 @@ function cd041_cellHtml(col, empId){
     return '';
 }
 function cd041_gradeCellHtml(empId){
-    var mode = cd041_template ? cd041_template.evaluation_mode : 'numeric';
+    var mode = cd041_template ? cd041_template.evaluation_mode : 'general';
     if(mode==='descriptive'){
         var opts='<option value="">—</option>';
         CD041_SCALES.forEach(function(s){ opts+='<option value="'+s.id+'"'+(cd041_final_grades[empId]==s.id?' selected':'')+'>'+cd041_esc(s.grade_label)+'</option>'; });
@@ -1065,7 +1065,7 @@ function cd041_calcScore(empId){
     // لا تُعرض/تُحتسب نتيجة until اكتمال جميع الأقسام (تجنب 100% لصف جزئي
     // عندما يُملأ قسم واحد بـ 100 وتُترك البقية فارغة).
     if(!cd041_isRowDone(empId)) return null;
-    var mode=cd041_template.evaluation_mode;
+    var mode=(cd041_template.evaluation_mode==='general')?'general':cd041_template.evaluation_mode;
     if(mode==='descriptive'){
         var gid=cd041_final_grades[empId];
         if(!gid) return null;
@@ -1113,7 +1113,7 @@ function cd041_isRowDone(empId){
         if(t==='textarea'){ if(!(r&&r.text&&r.text.trim())) return false; }
         else { if(!r||r.score===undefined||r.score===null||r.score==='') return false; }
     }
-    if(cd041_template && cd041_template.evaluation_mode==='descriptive' && !cd041_final_grades[empId]) return false;
+    if(cd041_template && (cd041_template.evaluation_mode==='descriptive') && !cd041_final_grades[empId]) return false;
     return true;
 }
 function cd041_hasAny(empId){
@@ -1121,7 +1121,7 @@ function cd041_hasAny(empId){
 }
 function cd041_updateRow(empId){
     if(!cd041_template) return;
-    var mode=cd041_template.evaluation_mode;
+    var mode=(cd041_template.evaluation_mode==='general')?'general':cd041_template.evaluation_mode;
     var score=cd041_calcScore(empId);
     var scoreEl=document.getElementById('cd041-score-'+empId);
     if(scoreEl){ scoreEl.textContent = score===null?'-':score; scoreEl.className='cd041-score'+(score!==null&&score<60?' low':''); }
@@ -1254,7 +1254,7 @@ function cd041_applyTopToAll(){
         var copy={};
         cd041_columns.forEach(function(col){ var v=sr[col.id]; if(v){ var c={}; if(v.score!==undefined) c.score=v.score; if(v.text!==undefined) c.text=v.text; if(v.notes!==undefined) c.notes=v.notes; copy[col.id]=c; } });
         cd041_results[emp.id]=copy;
-        if(cd041_template && cd041_template.evaluation_mode==='descriptive'){ cd041_final_grades[emp.id]=cd041_final_grades[src.id]; }
+        if(cd041_template && (cd041_template.evaluation_mode==='descriptive')){ cd041_final_grades[emp.id]=cd041_final_grades[src.id]; }
     });
     cd041_renderMatrix();
     cd041_toast('تم تطبيق قيم الصف الأول على الكل','ok');
@@ -1330,7 +1330,7 @@ function cd041_buildPayload(){
             res[col.id]=entry;
         });
         var finalGradeId = cd041_final_grades[emp.id]||null;
-        if(cd041_template && (cd041_template.evaluation_mode==='numeric'||cd041_template.evaluation_mode==='mixed')){
+        if(cd041_template && (cd041_template.evaluation_mode==='general')){
             var g=cd041_deriveGrade(cd041_calcScore(emp.id)); finalGradeId = g?g.id:null;
         }
         return {employee_id: emp.id, results: res, final_grade_id: finalGradeId, evaluator_notes: cd041_general_notes[emp.id]||''};
@@ -1449,7 +1449,7 @@ function cd041_saveAll(){
                 res[col.id]=entry;
             });
             var finalGradeId = cd041_final_grades[emp.id]||null;
-            if(cd041_template && (cd041_template.evaluation_mode==='numeric'||cd041_template.evaluation_mode==='mixed')){
+            if(cd041_template && (cd041_template.evaluation_mode==='general')){
                 var g=cd041_deriveGrade(cd041_calcScore(emp.id)); finalGradeId = g?g.id:null;
             }
             return {employee_id: emp.id, results: res, final_grade_id: finalGradeId, evaluator_notes: cd041_general_notes[emp.id]||''};

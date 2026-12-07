@@ -8,6 +8,22 @@ use PDO;
 
 class Template extends Model {
 
+    /**
+     * Normalize evaluation_mode to the canonical set (descriptive|general).
+     * Legacy values numeric/mixed are mapped to general.
+     */
+    private function normalizeEvaluationMode($mode): string
+    {
+        $mode = (string)($mode ?? 'general');
+        if ($mode === 'numeric' || $mode === 'mixed') {
+            return 'general';
+        }
+        if ($mode === 'descriptive' || $mode === 'general') {
+            return $mode;
+        }
+        return 'general';
+    }
+
     // ... (دالة getAll() ودالة getTemplateWithStructure() تبقى كما هي) ...
     public function getAll() {
         $sql = "SELECT 
@@ -97,7 +113,7 @@ public function getTemplateWithStructure($id) {
         $this->db->bind(':desc', $templateData['template_description']);
         $this->db->bind(':pos_id', $templateData['target_position_id']);
         $this->db->bind(':ttype', $templateData['target_type'] ?? 'employee');
-        $this->db->bind(':evaluation_mode', $templateData['evaluation_mode'] ?? 'numeric');
+        $this->db->bind(':evaluation_mode', $this->normalizeEvaluationMode($templateData['evaluation_mode'] ?? 'general'));
         $this->db->bind(':evaluation_frequency', $templateData['evaluation_frequency'] ?? 'yearly');
         $this->db->bind(':tent', $templateData['target_entity_id'] ?? null);
         $this->db->bind(':uscope', $templateData['unit_scope'] ?? null);
@@ -206,7 +222,7 @@ public function getTemplateWithStructure($id) {
             $this->db->bind(':desc', $templateData['template_description']);
             $this->db->bind(':pos_id', $templateData['target_position_id']);
             $this->db->bind(':ttype', $templateData['target_type'] ?? 'employee');
-            $this->db->bind(':evaluation_mode', $templateData['evaluation_mode'] ?? 'numeric');
+            $this->db->bind(':evaluation_mode', $this->normalizeEvaluationMode($templateData['evaluation_mode'] ?? 'general'));
             $this->db->bind(':evaluation_frequency', $templateData['evaluation_frequency'] ?? 'yearly');
             $this->db->bind(':tent', $templateData['target_entity_id'] ?? null);
             $this->db->bind(':uscope', $templateData['unit_scope'] ?? null);
@@ -468,7 +484,7 @@ public function getTemplateWithStructure($id) {
             'template_description' => (string)($source['template_description'] ?? ''),
             'target_position_id'   => !empty($source['target_position_id']) ? (int)$source['target_position_id'] : null,
             'target_type'          => (string)($source['target_type'] ?? 'employee'),
-            'evaluation_mode'      => (string)($source['evaluation_mode'] ?? 'numeric'),
+            'evaluation_mode'      => $this->normalizeEvaluationMode($source['evaluation_mode'] ?? 'general'),
             'evaluation_frequency' => (string)($source['evaluation_frequency'] ?? 'yearly'),
             'target_entity_id'     => !empty($source['target_entity_id']) ? (int)$source['target_entity_id'] : null,
             'unit_scope'           => $source['unit_scope'] ?? null,

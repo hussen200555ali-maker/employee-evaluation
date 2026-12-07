@@ -432,7 +432,7 @@ class EvaluationController extends Controller {
 
         // BUG-4: validate descriptive overall grade BEFORE any DB write/context save.
         $manualGrade = null;
-        $mode = $template['evaluation_mode'] ?? 'numeric';
+        $mode = $template['evaluation_mode'] ?? 'general';
         // DIR-TEMPLATE-BUILDER-COMPREHENSIVE-FIX-V1.0/2.1:
         // mixed = numeric always; overall_grade is optional for mixed and must not block/override scoring.
         // descriptive still requires an overall grade.
@@ -503,7 +503,7 @@ class EvaluationController extends Controller {
             $db->bind(':id', $evaluationId);
             $db->execute();
 
-            $isDescriptive = ($template['evaluation_mode'] ?? 'numeric') === 'descriptive';
+            $isDescriptive = ($template['evaluation_mode'] ?? 'general') === 'descriptive';
             // CD-026: للقوالب الوصفية، final_score على مقياس 0-100 (max_value) لا 1-5
             $finalScore = $isDescriptive
                 ? $evaluationModel->calculateFinalScore($evaluationId)
@@ -606,7 +606,7 @@ class EvaluationController extends Controller {
                 $this->json(['error' => 'قالب التقييم غير موجود.'], 404);
                 return;
             }
-            $mode = $template['evaluation_mode'] ?? 'numeric';
+            $mode = $template['evaluation_mode'] ?? 'general';
             $manualGrade = null;
             if ($mode === 'descriptive') {
                 $gradeId = (int)($_POST['final_grade_id'] ?? 0);
@@ -977,7 +977,6 @@ class EvaluationController extends Controller {
         }
 
         $evaluationId = (int)($_POST['evaluation_id'] ?? 0);
-        $confirmMixedRecalc = (string)($_POST['confirm_mixed_recalc'] ?? '0') === '1';
 
         $evaluationModel = new Evaluation();
         $evaluation = $evaluationModel->findById($evaluationId);
@@ -987,29 +986,11 @@ class EvaluationController extends Controller {
             return;
         }
 
-        // DIR-TEMPLATE-BUILDER-COMPREHENSIVE-FIX-V1.0/2.1/D1:
-        // التقييمات المختلطة المعاد فتحها بعد 2.1 ستُحسب بالمنطق الرقمي الجديد.
         $template = (new Template())->getTemplateWithStructure((int)$evaluation->template_id);
-        $mode = (string)($template['evaluation_mode'] ?? 'numeric');
-        $isCompletedMixed = ($mode === 'mixed' && in_array((string)$evaluation->status, ['approved', 'completed'], true));
-        if ($isCompletedMixed && !$confirmMixedRecalc) {
-            Flash::set('تنبيه: هذا تقييم مختلط. عند إعادة الفتح والحفظ سيُعاد حساب النتيجة بالمنطق الرقمي الجديد، ولن تُستعاد النتيجة السابقة تلقائيًا. يرجى التأكيد للمتابعة.', 'warning');
-            $referer = (string)($_SERVER['HTTP_REFERER'] ?? '');
-            $appUrl = (string)(defined('APP_URL') ? APP_URL : '');
-            if ($referer !== '' && $appUrl !== '' && strpos($referer, $appUrl) === 0) {
-                $path = substr($referer, strlen($appUrl));
-                if ($path === '' || $path[0] !== '/') { $path = '/' . ltrim($path, '/'); }
-                $this->redirect($path);
-            } else {
-                $this->redirect('/evaluations/' . $evaluationId . '/show');
-            }
-            return;
-        }
+        $mode = (string)($template['evaluation_mode'] ?? 'general');
 
-        // DIR-TEMPLATE-BUILDER-COMPREHENSIVE-FIX-V1.0/BUG-3 (Decision 1):
-        // لا نغيّر الحالة ولا نمسح النتيجة عند إعادة الفتح. التغيير يعتمد فقط عند الحفظ.
+        // T12 warning removed: mixed mode merged into general.
         Audit::log('EVALUATION_REOPENED', $evaluationId, 'evaluations', [
-            'confirm_mixed_recalc' => $confirmMixedRecalc ? 1 : 0,
             'template_mode' => $mode,
             'preserve_score' => true,
             'previous_status' => (string)$evaluation->status,

@@ -140,7 +140,7 @@ foreach ($cd039_global_gradingScales as $gs) {
         'max_value'   => (float)($gs->max_value ?? 0),
     ];
 }
-$cd039_global_template_mode = $template['evaluation_mode'] ?? 'numeric';
+$cd039_global_template_mode = $template['evaluation_mode'] ?? 'general'; if(in_array($cd039_global_template_mode,['numeric','mixed'],true)) $cd039_global_template_mode='general';
 // patch: overall_grade needs template mode inside the function — pass via closure var
 ?>
 
@@ -203,7 +203,7 @@ if($targetType === 'employee_in_course' || $targetType === 'employee_in_workshop
 </div>
 <?php endif; ?>
 
-<?php if(in_array($template['evaluation_mode'] ?? 'numeric', ['descriptive','mixed'], true) && !empty($gradingScales)): ?>
+<?php $_m = $template['evaluation_mode'] ?? 'general'; if(in_array($_m,['numeric','mixed'],true)) $_m='general'; if($_m === 'descriptive' && !empty($gradingScales)): ?>
 <div class="cd039-card cd039-gold-card">
   <div class="cd039-ttl gold">⭐ التقدير العام (يدوي)</div>
   <select name="final_grade_id" class="cd039-select" required>

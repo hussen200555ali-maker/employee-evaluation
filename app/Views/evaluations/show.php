@@ -190,7 +190,7 @@
       <?php foreach($template['criteria'] as $cIdx=>$criterion): ?>
       <div class="criterion-card">
         <div class="criterion-head"><h3><i class="fas fa-tasks"></i> <?php echo htmlspecialchars($criterion['criterion_name']); ?></h3><span class="count"><?php echo count($criterion['sections']); ?> بنود</span></div>
-        <?php $descriptiveCourse = ($template['target_type'] ?? '') === 'employee_in_course' && ($template['evaluation_mode'] ?? '') === 'descriptive'; $levelHeader = $descriptiveCourse ? 'الوصف' : 'المستوى'; ?>
+        <?php $descriptiveCourse = (($template['evaluation_mode'] ?? 'general') === 'descriptive'); // unified descriptive (all target types) $levelHeader = $descriptiveCourse ? 'الوصف' : 'المستوى'; ?>
         <table class="eval-table">
           <thead><tr><th style="width:32%">عنصر التقييم</th><th class="<?php echo $descriptiveCourse ? 'desc-th' : ''; ?>"><?php echo $levelHeader; ?></th><?php if (!$descriptiveCourse): ?><th style="width:30%">ملاحظات</th><?php endif; ?></tr></thead>
           <tbody>

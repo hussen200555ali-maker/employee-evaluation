@@ -133,7 +133,7 @@ final class ExcelTemplateBuilder
             throw new RuntimeException('القالب المحدد لا يحتوي على أي بنود تقييم.');
         }
 
-        $evaluationMode = (string) ($template['evaluation_mode'] ?? 'numeric');
+        $evaluationMode = (string) ($template['evaluation_mode'] ?? 'general');
         $isProgram = in_array($targetType, ['employee_in_course', 'employee_in_workshop'], true);
         $contextLabel = $targetType === 'employee_in_workshop' ? 'الورشة' : 'الدورة';
 

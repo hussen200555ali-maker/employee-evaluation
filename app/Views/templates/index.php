@@ -21,7 +21,7 @@ $tpTypeLabels = [
     'admin'               => 'إداري',
     'skill'               => 'مهاري',
 ];
-$tpModeLabels = ['numeric' => 'عددي', 'descriptive' => 'وصفي', 'mixed' => 'مختلط'];
+$tpModeLabels = ['numeric' => 'عام', 'descriptive' => 'وصفي', 'mixed' => 'عام', 'general' => 'عام'];
 ?>
 <link rel="stylesheet" href="<?= APP_URL ?>/public/css/templates-ui.css?v=1.0">
 

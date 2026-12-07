@@ -13,7 +13,7 @@ if (!isset($template) || !is_array($template)) {
 }
 
 $evTarget = (string)($template['target_type'] ?? 'employee');
-$evMode = (string)($template['evaluation_mode'] ?? 'numeric');
+$evMode = (string)($template['evaluation_mode'] ?? 'general'); if(in_array($evMode,['numeric','mixed'],true)) $evMode='general';
 // الدورة الوصفية تعرض التقدير فقط (حسب طلب المستخدم) — بقية الأنواع تعرض النتيجة + التقدير.
 $evDescriptiveCourse = ($evTarget === 'employee_in_course' && $evMode === 'descriptive');
 

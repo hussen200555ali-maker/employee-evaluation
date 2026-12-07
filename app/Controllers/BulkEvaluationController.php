@@ -76,7 +76,7 @@ final class BulkEvaluationController extends Controller
         $schema = [
             'id'                 => (int)$template['id'],
             'template_name'      => $template['template_name'],
-            'evaluation_mode'    => $template['evaluation_mode'] ?? 'numeric',
+            'evaluation_mode'    => $template['evaluation_mode'] ?? 'general',
             'evaluation_frequency' => $template['evaluation_frequency'] ?? 'yearly',
             'criteria'           => [],
         ];
@@ -754,7 +754,7 @@ final class BulkEvaluationController extends Controller
         $db->bind(':id', $templateId);
         $tpl = $db->fetch();
         // DIR-TEMPLATE-BUILDER-COMPREHENSIVE-FIX-V1.0/BUG-1: mixed = numeric always.
-        return $tpl && ($tpl->evaluation_mode === 'descriptive');
+        return $tpl && (($tpl->evaluation_mode ?? 'general') === 'descriptive');
     }
 
     /**

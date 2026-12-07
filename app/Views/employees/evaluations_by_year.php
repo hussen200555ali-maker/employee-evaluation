@@ -227,12 +227,10 @@ $minScore = $scores ? min($scores) : null;
             <div class="eval-card-foot">
               <a href="<?php echo APP_URL . '/evaluations/show/' . $eval->id; ?>" class="btn-sm btn-outline-primary"><i class="fas fa-eye"></i> عرض</a>
               <?php if($eval->status==='completed'): ?>
-                <?php $isMixedEval = (($eval->template_mode ?? '') === 'mixed'); ?>
-                <form action="<?php echo APP_URL . '/evaluations/reopen'; ?>" method="POST" class="d-inline" onsubmit="return confirm(<?= htmlspecialchars(json_encode($isMixedEval ? 'هذا تقييم مختلط؛ عند إعادة الفتح والحفظ سيُعاد حساب النتيجة بالمنطق الرقمي الجديد. هل تريد المتابعة؟' : 'إعادة فتح للتعديل؟', JSON_UNESCAPED_UNICODE), ENT_QUOTES, 'UTF-8') ?>);">
+                                            <form action="<?php echo APP_URL . '/evaluations/reopen'; ?>" method="POST" class="d-inline" onsubmit="return confirm('هل أنت متأكد من إعادة فتح هذا التقييم؟');">
                   <?php echo csrf_field(); ?>
                   <input type="hidden" name="evaluation_id" value="<?php echo (int)$eval->id; ?>">
-                  <input type="hidden" name="confirm_mixed_recalc" value="1">
-                  <button class="btn-sm" style="background:#fff; border:1px solid #e2e8f0; color:#475569;"><i class="fas fa-edit"></i> تعديل</button>
+<button class="btn-sm" style="background:#fff; border:1px solid #e2e8f0; color:#475569;"><i class="fas fa-edit"></i> تعديل</button>
                 </form>
               <?php else: ?>
                 <a href="<?php echo APP_URL . '/evaluations/' . $eval->id . '/fill'; ?>" class="btn-sm" style="background:#ecfdf5; border:1px solid #a7f3d0; color:#065f46;"><i class="fas fa-play"></i> إكمال</a>

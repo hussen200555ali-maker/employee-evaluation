@@ -29,7 +29,7 @@ final class EvaluationCalculator
         $template = $templateModel->getTemplateWithStructure((int) $evaluation->template_id);
         if (!$template) { return 0.0; }
 
-        $mode = (string) ($template['evaluation_mode'] ?? 'numeric');
+        $mode = (string) ($template['evaluation_mode'] ?? 'general');
 
         // Descriptive: final_score = max_value of the overall grade.
         if ($mode === 'descriptive') {

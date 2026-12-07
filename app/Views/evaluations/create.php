@@ -249,7 +249,7 @@ if (!empty($cd040_grading_scales)) {
             sel.innerHTML='';
             var opt=document.createElement('option');
             opt.value=String(tpl.id);
-            opt.setAttribute('data-mode',tpl.evaluation_mode||'');
+            opt.setAttribute('data-mode',(tpl.evaluation_mode==='numeric'||tpl.evaluation_mode==='mixed')?'general':(tpl.evaluation_mode||'general'));
             opt.setAttribute('data-target',tpl.target_type||'');
             opt.textContent=tpl.template_name;
             sel.appendChild(opt);
@@ -831,7 +831,7 @@ function cd040_onTemplate(id){
   document.getElementById('template_id_hidden').value=id;
   if(!id){document.getElementById('criteriaStack').innerHTML='<div class="cd040-placeholder">اختر قالبًا لعرض حقول التقييم…</div>';document.getElementById('manualGradeCard').style.display='none';return;}
   var sel=document.getElementById('templateSelect'); var opt=sel.options[sel.selectedIndex];
-  var mode=opt?opt.getAttribute('data-mode'):'numeric'; var target=opt?opt.getAttribute('data-target'):'employee';
+  var mode=opt?opt.getAttribute('data-mode'):'general'; if(mode==='numeric'||mode==='mixed') mode='general'; var target=opt?opt.getAttribute('data-target'):'employee';
   if(target==='employee_in_course'||target==='course'){cd040_loadPrograms('course');}
   else if(target==='employee_in_workshop'||target==='workshop'){cd040_loadPrograms('workshop');}
   else{document.getElementById('programCard').style.display='none';}

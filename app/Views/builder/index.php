@@ -128,12 +128,11 @@ require_once APP_ROOT . '/app/Views/layouts/header-builder.php';
                     </div>
                     <div class="col-md-2">
                         <div class="form-floating">
-                            <?php $mode = $template['evaluation_mode'] ?? 'numeric'; ?>
-                            <select class="form-select" id="evaluation_mode" name="evaluation_mode">
-                                <option value="numeric" <?= $mode === 'numeric' ? 'selected' : '' ?>>عددي</option>
-                                <option value="descriptive" <?= $mode === 'descriptive' ? 'selected' : '' ?>>وصفي</option>
-                                <option value="mixed" <?= $mode === 'mixed' ? 'selected' : '' ?>>مختلط</option>
-                            </select>
+                            <?php $mode = $template['evaluation_mode'] ?? 'general'; if ($mode === 'numeric' || $mode === 'mixed') $mode = 'general'; ?>
+                        <select class="form-select" id="evaluation_mode" name="evaluation_mode">
+                            <option value="general" <?= $mode === 'general' ? 'selected' : '' ?>>عام</option>
+                            <option value="descriptive" <?= $mode === 'descriptive' ? 'selected' : '' ?>>وصفي</option>
+                        </select>
                             <label for="evaluation_mode">نمط التقييم</label>
                         </div>
                     </div>

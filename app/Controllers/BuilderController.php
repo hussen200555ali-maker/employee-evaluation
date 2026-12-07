@@ -91,9 +91,11 @@ class BuilderController extends Controller {
         $allowedTypes = ['employee','employee_in_course','employee_in_workshop','course','workshop','unit','admin','skill'];
         $ttype = $_POST['target_type'] ?? 'employee';
         if (!in_array($ttype, $allowedTypes)) $ttype='employee';
-        $allowedModes = ['numeric', 'descriptive', 'mixed'];
-        $evaluationMode = $_POST['evaluation_mode'] ?? 'numeric';
-        if (!in_array($evaluationMode, $allowedModes, true)) $evaluationMode = 'numeric';
+        $allowedModes = ['general', 'descriptive', 'numeric', 'mixed'];
+        $evaluationMode = (string)($_POST['evaluation_mode'] ?? 'general');
+        if (!in_array($evaluationMode, $allowedModes, true)) $evaluationMode = 'general';
+        // Normalize legacy modes to canonical 'general'
+        if ($evaluationMode === 'numeric' || $evaluationMode === 'mixed') $evaluationMode = 'general';
         $allowedFrequencies = ['yearly', 'quarterly', 'monthly', 'ad-hoc'];
         $evaluationFrequency = $_POST['evaluation_frequency'] ?? 'yearly';
         if (!in_array($evaluationFrequency, $allowedFrequencies, true)) $evaluationFrequency = 'yearly';
@@ -195,35 +197,38 @@ class BuilderController extends Controller {
      * @param string $evaluationMode  'numeric' | 'descriptive' | 'mixed'
      * @return string|null رسالة الخطأ أو null إذا كانت الأوزان صحيحة
      */
-    private function validateWeights(array $criteriaStructure, string $evaluationMode, string $targetType = 'employee'): ?string {
+    private function validateWeights(array &$criteriaStructure, string $evaluationMode, string $targetType = 'employee'): ?string {
         if (empty($criteriaStructure)) {
-            return null; // لا يوجد شيء للتحقق منه
+            return null;
         }
 
         $tolerance = 0.01;
         $isDescriptive = ($evaluationMode === 'descriptive');
-
-        // أنواع أقسام غير رقمية تُستثنى من حساب الأوزان (CD-023)
         $nonWeightedTypes = ['textarea', 'text', 'overall_grade'];
+        $allowedDescriptiveTypes = ['text', 'textarea'];
 
-        // عدّ أقسام "التقدير العام" — لا يُسمح بأكثر من واحد في القالب
-        $overallGradeCount = 0;
-        foreach ($criteriaStructure as $criterion) {
-            foreach ($criterion['sections'] ?? [] as $section) {
-                if (($section['type'] ?? '') === 'overall_grade') {
-                    $overallGradeCount++;
+        // 1) Descriptive: only text/textarea sections are allowed (no overall_grade in builder).
+        if ($isDescriptive) {
+            foreach ($criteriaStructure as $criterion) {
+                foreach (($criterion['sections'] ?? []) as $section) {
+                    $type = (string)($section['type'] ?? 'percentage');
+                    if (!in_array($type, $allowedDescriptiveTypes, true)) {
+                        return 'في النمط الوصفي يُسمح فقط بالأقسام النصية (نص/نص طويل).';
+                    }
+                    $weight = (float)($section['weight'] ?? 0);
+                    if ($weight > 0.01) {
+                        return 'الأقسام النصية لا يمكن أن يكون لها وزن. يرجى ضبط وزنها إلى 0.';
+                    }
                 }
             }
-        }
-        if ($overallGradeCount > 1) {
-            return 'خطأ: لا يُسمح بإضافة "التقدير العام" إلا مرة واحدة في القالب.';
+            // Descriptive: no 100% weight requirement and no overall_grade section required.
+            return null;
         }
 
-        // DIR-TEMPLATE-BUILDER-COMPREHENSIVE-FIX-V1.0/2.2:
-        // الأقسام النصية (textarea/text/overall_grade) يجب أن يكون وزنها 0.
+        // 2) General (numeric/mixed legacy normalized): text/textarea/overall_grade must have weight 0.
         foreach ($criteriaStructure as $criterion) {
-            foreach ($criterion['sections'] ?? [] as $section) {
-                $type = $section['type'] ?? 'percentage';
+            foreach (($criterion['sections'] ?? []) as $section) {
+                $type = (string)($section['type'] ?? 'percentage');
                 if (in_array($type, ['textarea', 'text', 'overall_grade'], true)) {
                     $weight = (float)($section['weight'] ?? 0);
                     if ($weight > 0.01) {
@@ -233,51 +238,117 @@ class BuilderController extends Controller {
             }
         }
 
-        // DIR-TEMPLATE-BUILDER-COMPREHENSIVE-FIX-V1.0/2.3+2.4:
-        // وصفـي: موظف داخل دورة لا يشترط overall_grade (ديناميكي في واجهة الإدخال).
-        // وصفـي لأنواع أخرى يتطلب قسم overall_grade واحدًا على الأقل.
-        if ($isDescriptive) {
-            $isEmployeeInCourse = ($targetType === 'employee_in_course');
-            if (!$isEmployeeInCourse && $overallGradeCount < 1) {
-                return 'التقييم الوصفي لهذا النوع يتطلب وجود قسم "التقدير العام".';
-            }
-            return null; // لا شرط 100% للوصفـي
-        }
-
-        // numeric / mixed: شرط 100% مع استثناء الأقسام النصية والتقدير العام
+        // 3) General: 100% validation with narrow auto-adjust (99.99 <= sum < 100.00, delta <= 0.01)
         $totalCriteriaWeight = 0.0;
+        $weightedCriteriaIndexes = [];
 
-        foreach ($criteriaStructure as $criterion) {
-            $criterionSections = $criterion['sections'] ?? [];
-            $weightedSections = [];
-            foreach ($criterionSections as $section) {
-                $type = $section['type'] ?? 'percentage';
+        foreach ($criteriaStructure as $cIndex => &$criterion) {
+            $sections = $criterion['sections'] ?? [];
+            $weightedIndexes = [];
+            foreach ($sections as $sIndex => $section) {
+                $type = (string)($section['type'] ?? 'percentage');
                 if (!in_array($type, $nonWeightedTypes, true)) {
-                    $weightedSections[] = $section;
+                    $weightedIndexes[] = $sIndex;
                 }
             }
 
-            // لا نتحقق من مجموع أقسام إلا إن وُجدت أقسام مرجَّحة (رقمية) في المعيار
-            if (!empty($weightedSections)) {
+            if (!empty($weightedIndexes)) {
                 $totalSectionWeight = 0.0;
-                foreach ($weightedSections as $section) {
-                    $totalSectionWeight += (float)($section['weight'] ?? 0);
+                foreach ($weightedIndexes as $sIndex) {
+                    $totalSectionWeight += (float)($sections[$sIndex]['weight'] ?? 0);
                 }
-                if (abs(100 - $totalSectionWeight) > $tolerance) {
-                    return "خطأ: مجموع أوزان الأقسام في معيار '" . htmlspecialchars($criterion['name']) . "' يجب أن يكون 100%. المجموع الحالي هو " . round($totalSectionWeight, 2) . "%.";
+                $adjust = $this->autoAdjustWeightSum($totalSectionWeight, 100.0);
+                if ($adjust['error'] !== null) {
+                    return "خطأ: مجموع أوزان الأقسام في المعيار '" . htmlspecialchars((string)($criterion['name'] ?? '')) . "' يجب أن يساوي 100%. المجموع الحالي " . round($totalSectionWeight, 2) . "%.";
                 }
-                // هذا المعيار يشارك في مجموع أوزان المعايير الكلي
+                if ($adjust['adjusted']) {
+                    $lastIdx = end($weightedIndexes);
+                    $oldWeight = (float)($sections[$lastIdx]['weight'] ?? 0);
+                    $newWeight = round($oldWeight + $adjust['delta'], 2);
+                    $sections[$lastIdx]['weight'] = $newWeight;
+                    $criterion['sections'] = $sections;
+                    $this->logWeightAutoAdjust([
+                        'scope' => 'section',
+                        'criterion_name' => (string)($criterion['name'] ?? ''),
+                        'old_sum' => round($totalSectionWeight, 2),
+                        'new_sum' => 100.0,
+                        'delta' => round($adjust['delta'], 2),
+                        'adjusted_item' => (string)($sections[$lastIdx]['name'] ?? ''),
+                        'old_weight' => round($oldWeight, 2),
+                        'new_weight' => round($newWeight, 2),
+                    ]);
+                    try { Flash::set("تم تعديل وزن القسم الأخير تلقائياً من " . round($oldWeight, 2) . " إلى " . round($newWeight, 2) . " ليكون مجموع المعيار 100%.", 'warning'); } catch (\Throwable $e) {}
+                    $totalSectionWeight = 100.0;
+                }
                 $totalCriteriaWeight += (float)($criterion['weight'] ?? 0);
+                $weightedCriteriaIndexes[] = $cIndex;
+            }
+        }
+        unset($criterion);
+
+        if (!empty($weightedCriteriaIndexes)) {
+            $adjustCriteria = $this->autoAdjustWeightSum($totalCriteriaWeight, 100.0);
+            if ($adjustCriteria['error'] !== null) {
+                return "خطأ: مجموع أوزان المعايير يجب أن يساوي 100%. المجموع الحالي " . round($totalCriteriaWeight, 2) . "%.";
+            }
+            if ($adjustCriteria['adjusted']) {
+                $lastC = end($weightedCriteriaIndexes);
+                $oldWeight = (float)($criteriaStructure[$lastC]['weight'] ?? 0);
+                $newWeight = round($oldWeight + $adjustCriteria['delta'], 2);
+                $criteriaStructure[$lastC]['weight'] = $newWeight;
+                $this->logWeightAutoAdjust([
+                    'scope' => 'criterion',
+                    'criterion_name' => (string)($criteriaStructure[$lastC]['name'] ?? ''),
+                    'old_sum' => round($totalCriteriaWeight, 2),
+                    'new_sum' => 100.0,
+                    'delta' => round($adjustCriteria['delta'], 2),
+                    'adjusted_item' => (string)($criteriaStructure[$lastC]['name'] ?? ''),
+                    'old_weight' => round($oldWeight, 2),
+                    'new_weight' => round($newWeight, 2),
+                ]);
+                try { Flash::set("تم تعديل وزن المعيار الأخير تلقائياً من " . round($oldWeight, 2) . " إلى " . round($newWeight, 2) . " ليكون مجموع المعايير 100%.", 'warning'); } catch (\Throwable $e) {}
             }
         }
 
-        // التحقق من المجموع الكلي لأوزان المعايير المرجَّحة فقط
-        if (abs(100 - $totalCriteriaWeight) > $tolerance) {
-            return "خطأ: المجموع الكلي لأوزان المعايير يجب أن يكون 100%. المجموع الحالي هو " . round($totalCriteriaWeight, 2) . "%.";
-        }
-
-        return null; // لا توجد أخطاء
+        return null;
     }
+
+    /**
+     * Narrow auto-adjust: only when sum is in [target-0.01, target) (delta <= 0.01).
+     * @return array{adjusted:bool,delta:float,error:?string}
+     */
+    private function autoAdjustWeightSum(float $sum, float $target): array
+    {
+        $sum = round($sum, 4);
+        $delta = round($target - $sum, 4);
+        if (abs($delta) < 0.00001) {
+            return ['adjusted' => false, 'delta' => 0.0, 'error' => null];
+        }
+        if ($delta > 0 && $delta <= 0.01001 && $sum >= ($target - 0.01001) && $sum < $target) {
+            return ['adjusted' => true, 'delta' => round($delta, 2), 'error' => null];
+        }
+        return ['adjusted' => false, 'delta' => 0.0, 'error' => 'out_of_tolerance'];
+    }
+
+    private function logWeightAutoAdjust(array $details): void
+    {
+        try {
+            $db = \App\Core\Database::getInstance();
+            $uid = \App\Core\Auth::id();
+            $uid = ($uid && (int)$uid > 0) ? (int)$uid : null;
+            $db->query('INSERT INTO audit_logs (user_id, action, entity_type, entity_id, details, ip_address, created_at) VALUES (:uid, :action, :etype, :eid, :details, :ip, NOW())');
+            $db->bind(':uid', $uid);
+            $db->bind(':action', 'TEMPLATE_WEIGHT_AUTO_ADJUSTED');
+            $db->bind(':etype', 'form_templates');
+            $db->bind(':eid', (int)($_POST['template_id'] ?? 0));
+            $db->bind(':details', json_encode($details, JSON_UNESCAPED_UNICODE));
+            $db->bind(':ip', $_SERVER['REMOTE_ADDR'] ?? '127.0.0.1');
+            $db->execute();
+        } catch (\Throwable $e) {
+            // do not block save on audit logging failure
+        }
+    }
+
 
     /**
      * يعرض صفحة المعاينة الفارغة.

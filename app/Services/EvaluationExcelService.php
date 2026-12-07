@@ -517,7 +517,7 @@ final class EvaluationExcelService
                 }
                 // CD-043 ضمانة 1: النتيجة النهائية للدورة الوصفية = التقدير العام.
                 $overallLabel=trim((string)($payload['overall_grade_label']??''));
-                if($overallLabel!=='' && $targetType==='employee_in_course' && (string)($template['evaluation_mode']??'')==='descriptive'){
+                if($overallLabel!=='' && (string)($template['evaluation_mode']??'general')==='descriptive'){
                     $gradeValue=$this->lookupGradeValue($overallLabel,$sections);
                     $pdo->prepare('UPDATE evaluations SET final_grade_label=:label, final_grade_value=:val, updated_at=NOW() WHERE id=:id')
                         ->execute(['label'=>$overallLabel,'val'=>$gradeValue,'id'=>$evaluationId]);
