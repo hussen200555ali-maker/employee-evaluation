@@ -187,24 +187,38 @@ if (sectionType === 'overall_grade') {
         }
     }
 
+    // DIR-UAT-FIXES-PHASE2/1.1: تقريب الوزن إلى منزلتين عشريتين.
+    function roundWeight2(value) {
+        return Math.round((parseFloat(value) || 0) * 100) / 100;
+    }
+
+    // DIR-UAT-FIXES-PHASE2/1.1: توزيع الباقي الأكبر على منزلتين بحيث يكون المجموع 100 بالضبط.
+    // مثال (3 عناصر): 33.33، 33.33، 33.34.
+    function distributeWeights(items) {
+        const count = items.length;
+        if (count <= 0) return;
+        const baseCents = Math.floor(10000 / count);
+        const remainderCents = 10000 - (baseCents * count);
+        items.forEach((item, index) => {
+            // تُمنح السنتات المتبقية للعناصر الأخيرة (يطابق 33.33/33.33/33.34).
+            const cents = baseCents + (index >= count - remainderCents ? 1 : 0);
+            item.weight = cents / 100;
+        });
+    }
+
     function handleAutomaticWeightDistribution(criterion = null) {
         if (!elements.autoDistributeToggle.checked) return;
         // CD-023: الأنواع غير المرجَّحة تُستثنى من توزيع الأوزان
         const nonWeightedTypes = ['helper', 'textarea', 'text', 'overall_grade'];
         const isNonWeighted = (item) => nonWeightedTypes.indexOf(item.sectionType) !== -1;
-        const list = criterion ? criterion.sections : formStructure.criteria;
         if (criterion) {
-            const weighted = list.filter(s => !isNonWeighted(s));
-            const count = weighted.length;
-            if (count === 0) return;
-            const weight = 100 / count;
-            list.forEach(item => { item.weight = isNonWeighted(item) ? 0 : weight; });
+            const weighted = criterion.sections.filter(s => !isNonWeighted(s));
+            if (weighted.length === 0) return;
+            distributeWeights(weighted);
+            criterion.sections.forEach(item => { if (isNonWeighted(item)) item.weight = 0; });
         } else {
-            // على مستوى المعايير: المعايير التي تحتوي أقساماً نصية فقط لا تُوزَّع
-            const count = list.length;
-            if (count === 0) return;
-            const weight = 100 / count;
-            list.forEach(item => { item.weight = weight; });
+            if (formStructure.criteria.length === 0) return;
+            distributeWeights(formStructure.criteria);
         }
     }
 
@@ -230,9 +244,8 @@ function handleManualWeightChange(id, newWeight, isCriterion) {
         // 1. تحويل الوزن الجديد إلى رقم عشري.
         let weightValue = parseFloat(newWeight) || 0;
         
-        // 2. تقريب الرقم إلى 7 خانات عشرية لتجنب أخطاء الدقة.
-        //    استخدام toFixed() يعيد سلسلة نصية، لذا نعيد تحويلها إلى رقم.
-        weightValue = parseFloat(weightValue.toFixed(7));
+        // 2. DIR-UAT-FIXES-PHASE2/1.1: توحيد الأوزان إلى منزلتين عشريتين.
+        weightValue = roundWeight2(weightValue);
 
         // 3. تحديث وزن العنصر بالقيمة الدقيقة والمقربة.
         target.weight = weightValue;
@@ -399,9 +412,9 @@ function handleManualWeightChange(id, newWeight, isCriterion) {
         if (!elements.hiddenFieldsContainer) return;
         let html = '';
         formStructure.criteria.forEach((criterion, cIndex) => {
-            html += `<input type="hidden" name="criteria[${cIndex}][name]" value="${encodeURIComponent(criterion.name)}"><input type="hidden" name="criteria[${cIndex}][description]" value="${encodeURIComponent(criterion.description)}"><input type="hidden" name="criteria[${cIndex}][weight]" value="${criterion.weight}">`;
+            html += `<input type="hidden" name="criteria[${cIndex}][name]" value="${encodeURIComponent(criterion.name)}"><input type="hidden" name="criteria[${cIndex}][description]" value="${encodeURIComponent(criterion.description)}"><input type="hidden" name="criteria[${cIndex}][weight]" value="${roundWeight2(criterion.weight)}">`;
             (criterion.sections || []).forEach((section, sIndex) => {
-                html += `<input type="hidden" name="criteria[${cIndex}][sections][${sIndex}][name]" value="${encodeURIComponent(section.name)}"><input type="hidden" name="criteria[${cIndex}][sections][${sIndex}][description]" value="${encodeURIComponent(section.description)}"><input type="hidden" name="criteria[${cIndex}][sections][${sIndex}][type]" value="${section.sectionType}"><input type="hidden" name="criteria[${cIndex}][sections][${sIndex}][weight]" value="${section.weight}"><input type="hidden" name="criteria[${cIndex}][sections][${sIndex}][min_value]" value="${section.min_value ?? ''}"><input type="hidden" name="criteria[${cIndex}][sections][${sIndex}][max_value]" value="${section.max_value ?? ''}">`;
+                html += `<input type="hidden" name="criteria[${cIndex}][sections][${sIndex}][name]" value="${encodeURIComponent(section.name)}"><input type="hidden" name="criteria[${cIndex}][sections][${sIndex}][description]" value="${encodeURIComponent(section.description)}"><input type="hidden" name="criteria[${cIndex}][sections][${sIndex}][type]" value="${section.sectionType}"><input type="hidden" name="criteria[${cIndex}][sections][${sIndex}][weight]" value="${roundWeight2(section.weight)}"><input type="hidden" name="criteria[${cIndex}][sections][${sIndex}][min_value]" value="${section.min_value ?? ''}"><input type="hidden" name="criteria[${cIndex}][sections][${sIndex}][max_value]" value="${section.max_value ?? ''}">`;
                 const optionsJson = JSON.stringify(section.options || []);
                 html += `<input type="hidden" name="criteria[${cIndex}][sections][${sIndex}][options]" value='${encodeURIComponent(optionsJson)}'>`;
                 html += `<input type="hidden" name="criteria[${cIndex}][sections][${sIndex}][allow_notes]" value="${section.allowNotes ? 1 : 0}"><input type="hidden" name="criteria[${cIndex}][sections][${sIndex}][notes_required]" value="${section.notesRequired ? 1 : 0}"><input type="hidden" name="criteria[${cIndex}][sections][${sIndex}][notes_placeholder]" value="${encodeURIComponent(section.notesPlaceholder)}"><input type="hidden" name="criteria[${cIndex}][sections][${sIndex}][formula]" value="${encodeURIComponent(section.formula || '')}"><input type="hidden" name="criteria[${cIndex}][sections][${sIndex}][formula_display]" value="${encodeURIComponent(section.formulaDisplay || '')}"><input type="hidden" name="criteria[${cIndex}][sections][${sIndex}][readonly]" value="${section.readonly ? 1 : 0}"><input type="hidden" name="criteria[${cIndex}][sections][${sIndex}][auto_source]" value="${section.autoSource || ''}">`;
@@ -584,14 +597,15 @@ function handleManualWeightChange(id, newWeight, isCriterion) {
                     if (weightedSections.length > 0) {
                         totalCriteriaWeight += parseFloat(criterion.weight || 0);
                         const sectionsWeightSum = weightedSections.reduce((sum, s) => sum + parseFloat(s.weight || 0), 0);
-                        if (Math.abs(sectionsWeightSum - 100) > 0.01) {
+                        // DIR-UAT-FIXES-PHASE2/1.1: مقارنة بالسنوات الصحيحة (بلا هامش فاصل عائم).
+                        if (Math.round(sectionsWeightSum * 100) !== 10000) {
                             e.preventDefault();
                             alert(`خطأ في معيار "${criterion.name}": يجب أن يكون مجموع أوزان الأقسام (المرجَّحة) 100%. المجموع الحالي هو: ${sectionsWeightSum.toFixed(2)}%`);
                             return;
                         }
                     }
                 }
-                if (formStructure.criteria.length > 0 && Math.abs(totalCriteriaWeight - 100) > 0.01) {
+                if (formStructure.criteria.length > 0 && Math.round(totalCriteriaWeight * 100) !== 10000) {
                     e.preventDefault();
                     alert('لا يمكن حفظ الاستمارة. يجب أن يكون إجمالي وزن المعايير (المرجَّحة) 100%. المجموع الحالي هو: ' + totalCriteriaWeight.toFixed(2) + '%');
                     return;
@@ -607,7 +621,7 @@ function handleManualWeightChange(id, newWeight, isCriterion) {
             const cleanStructure = { criteria: [] };
             if (initialFormStructure.criteria && Array.isArray(initialFormStructure.criteria)) {
                 cleanStructure.criteria = initialFormStructure.criteria.map(serverCriterion => {
-                    const cleanCriterion = { id: `c_${serverCriterion.id}`, type: 'criterion', name: serverCriterion.criterion_name, description: serverCriterion.criterion_description || '', weight: parseFloat(serverCriterion.criterion_weight), sections: [] };
+                    const cleanCriterion = { id: `c_${serverCriterion.id}`, type: 'criterion', name: serverCriterion.criterion_name, description: serverCriterion.criterion_description || '', weight: roundWeight2(serverCriterion.criterion_weight), sections: [] };
                     if (serverCriterion.sections && Array.isArray(serverCriterion.sections)) {
                         cleanCriterion.sections = serverCriterion.sections.map(serverSection => {
                             let rawOpts = [];
@@ -617,7 +631,7 @@ function handleManualWeightChange(id, newWeight, isCriterion) {
                             let parsedFormula = {};
                             try { parsedFormula = JSON.parse(serverSection.formula_config || '{}') || {}; } catch (e) { parsedFormula = {}; }
                             const optsObj = (rawOpts && !Array.isArray(rawOpts)) ? rawOpts : {};
-                            return { id: `s_${serverSection.id}`, type: 'section', sectionType: serverSection.evaluation_type, name: serverSection.section_name, description: serverSection.section_description || '', weight: parseFloat(serverSection.section_weight), allowNotes: !!parseInt(serverSection.allow_notes), notesRequired: !!parseInt(serverSection.notes_required), notesPlaceholder: serverSection.notes_placeholder || 'اكتب ملاحظاتك هنا...', options: parsedOptions, min_value: serverSection.min_value, max_value: serverSection.max_value, formula: parsedFormula.formula || '', formulaDisplay: parsedFormula.display || '', readonly: !!parsedFormula.readonly, autoSource: parsedFormula.auto_source || null, isHelper: serverSection.evaluation_type === 'helper', maxChars: (serverSection.max_chars != null ? parseInt(serverSection.max_chars) : (optsObj.max_chars != null ? parseInt(optsObj.max_chars) : (serverSection.evaluation_type === 'textarea' ? 1000 : null))), required: serverSection.evaluation_type === 'textarea' ? !!parseInt(serverSection.required != null ? serverSection.required : (optsObj.required != null ? (optsObj.required ? 1 : 0) : 0)) : null, scaleName: serverSection.scale_name || optsObj.scale_name || (serverSection.evaluation_type === 'overall_grade' ? (gradingScaleNames[0] || 'السلم الخماسي') : null) };
+                            return { id: `s_${serverSection.id}`, type: 'section', sectionType: serverSection.evaluation_type, name: serverSection.section_name, description: serverSection.section_description || '', weight: roundWeight2(serverSection.section_weight), allowNotes: !!parseInt(serverSection.allow_notes), notesRequired: !!parseInt(serverSection.notes_required), notesPlaceholder: serverSection.notes_placeholder || 'اكتب ملاحظاتك هنا...', options: parsedOptions, min_value: serverSection.min_value, max_value: serverSection.max_value, formula: parsedFormula.formula || '', formulaDisplay: parsedFormula.display || '', readonly: !!parsedFormula.readonly, autoSource: parsedFormula.auto_source || null, isHelper: serverSection.evaluation_type === 'helper', maxChars: (serverSection.max_chars != null ? parseInt(serverSection.max_chars) : (optsObj.max_chars != null ? parseInt(optsObj.max_chars) : (serverSection.evaluation_type === 'textarea' ? 1000 : null))), required: serverSection.evaluation_type === 'textarea' ? !!parseInt(serverSection.required != null ? serverSection.required : (optsObj.required != null ? (optsObj.required ? 1 : 0) : 0)) : null, scaleName: serverSection.scale_name || optsObj.scale_name || (serverSection.evaluation_type === 'overall_grade' ? (gradingScaleNames[0] || 'السلم الخماسي') : null) };
                         });
                     }
                     return cleanCriterion;

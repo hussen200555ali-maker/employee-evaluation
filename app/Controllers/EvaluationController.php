@@ -11,6 +11,7 @@ use App\Core\Database; // CD-037: Database::getInstance() في saveEvaluationCon
 use App\Models\Evaluation; // سنقوم بإنشاء هذا المودل
 use App\Models\Employee;   // نحتاجه لجلب بيانات الموظف
 use App\Models\Template; // <-- ▼▼▼ هذا هو السطر الصحيح ▼▼▼
+use App\Services\EvaluatorResolver;
 
 class EvaluationController extends Controller {
 
@@ -109,10 +110,11 @@ class EvaluationController extends Controller {
 
         $evaluatorName = '';
         $evaluatorTitle = '';
-        $user = Auth::user();
-        if ($user && !empty($user->employee_id)) {
+        // DIR-UAT-FIXES-PHASE2/1.2: القيم الافتراضية تُقرأ من users.employee_id في DB (لا من الجلسة).
+        $userEmployeeId = EvaluatorResolver::currentUserEmployeeId((int)Auth::id());
+        if ($userEmployeeId !== null) {
             $empModel = new Employee();
-            $emp = $empModel->findById((int)$user->employee_id);
+            $emp = $empModel->findById($userEmployeeId);
             if ($emp) {
                 $evaluatorName = $emp->full_name;
                 $evaluatorTitle = $emp->position_title ?? '';
@@ -252,37 +254,25 @@ class EvaluationController extends Controller {
             return;
         }
 
-        // 4. إذا كان كل شيء سليماً، قم بتجميع بيانات المقيّم (داخلي أو خارجي)
-        $isExternal = isset($_POST['is_external_evaluator']) && $_POST['is_external_evaluator'] == '1';
-        $evaluatorEmployeeId = null;
-        $evaluatorName = trim($_POST['evaluator_name'] ?? '');
-        $evaluatorTitle = trim($_POST['evaluator_title'] ?? '');
-        if ($isExternal) {
-            if ($evaluatorName === '' && $evaluatorTitle === '') {
-                Flash::set('يجب إدخال مسؤول التقييم أو الصفة على الأقل للمقيّم الخارجي.', 'danger');
-                $this->redirect('/evaluations/create');
-                return;
-            }
-            if (preg_match('/^[=+@-]/', ltrim($evaluatorName)) || preg_match('/^[=+@-]/', ltrim($evaluatorTitle))) {
-                Flash::set('اسم أو صفة المقيّم لا يمكن أن تبدأ بصيغة Excel.', 'danger');
-                $this->redirect('/evaluations/create');
-                return;
-            }
-        } else {
-            $currentUserEmployeeId = (int)(Auth::user()->employee_id ?? 0);
-            $evaluatorEmployeeId = !empty($_POST['evaluator_employee_id'])
-                ? (int)$_POST['evaluator_employee_id']
-                : ($currentUserEmployeeId > 0 ? $currentUserEmployeeId : null);
-            if ($evaluatorEmployeeId) {
-                $evalEmp = (new Employee())->findById($evaluatorEmployeeId);
-                if ($evalEmp) { $evaluatorName = $evalEmp->full_name; $evaluatorTitle = $evalEmp->position_title ?? ''; }
-            }
-            if (!$evaluatorEmployeeId && $evaluatorName === '' && $evaluatorTitle === '') {
-                Flash::set('يجب اختيار مقيّم داخلي أو إدخال بيانات مقيّم خارجي.', 'danger');
-                $this->redirect('/evaluations/create');
-                return;
-            }
+        // 4. DIR-UAT-FIXES-PHASE2/1.2: حل المقيّم مركزياً (ربط اختياري أو نص حر).
+        $resolvedEvaluator = EvaluatorResolver::resolve(
+            (int)($_POST['evaluator_employee_id'] ?? 0),
+            (string)($_POST['evaluator_name'] ?? ''),
+            (string)($_POST['evaluator_title'] ?? '')
+        );
+        if ($resolvedEvaluator['error'] !== null) {
+            Flash::set($resolvedEvaluator['error'], 'danger');
+            $this->redirect('/evaluations/create');
+            return;
         }
+        if (preg_match('/^[=+@-]/', ltrim($resolvedEvaluator['name'])) || preg_match('/^[=+@-]/', ltrim($resolvedEvaluator['title']))) {
+            Flash::set('اسم أو صفة المقيّم لا يمكن أن تبدأ بصيغة Excel.', 'danger');
+            $this->redirect('/evaluations/create');
+            return;
+        }
+        $evaluatorEmployeeId = $resolvedEvaluator['employee_id'];
+        $evaluatorName = $resolvedEvaluator['name'];
+        $evaluatorTitle = $resolvedEvaluator['title'];
         $data = [
             'template_id' => (int)$_POST['template_id'],
             'evaluation_type' => $evaluationType,
@@ -635,6 +625,13 @@ class EvaluationController extends Controller {
                 }
             }
 
+            // DIR-UAT-FIXES-PHASE2/1.2: حل المقيّم مركزياً — لا 0 أبداً، ربط اختياري أو نص حر.
+            $resolvedEvaluator = EvaluatorResolver::resolve(
+                (int)($_POST['evaluator_employee_id'] ?? 0),
+                $evaluatorName,
+                $evaluatorTitle
+            );
+
             if ($existingId > 0) {
                 // UPDATE existing draft
                 $evaluation = $evalModel->findById($existingId);
@@ -651,12 +648,23 @@ class EvaluationController extends Controller {
                     $this->json(['error' => 'هذا التقييم غير مسند إليك'], 403);
                     return;
                 }
+                if ($resolvedEvaluator['error'] !== null) {
+                    // لا نرفض تعديل مسودة قائمة: نحافظ على مقيّم التقييم الحالي.
+                    $resolvedEvaluator = [
+                        'employee_id' => ($evaluation->evaluator_employee_id !== null && (int)$evaluation->evaluator_employee_id > 0)
+                            ? (int)$evaluation->evaluator_employee_id : null,
+                        'name'        => (string)($evaluation->evaluator_name ?? ''),
+                        'title'       => (string)($evaluation->evaluator_title ?? ''),
+                        'error'       => null,
+                    ];
+                }
                 $evaluationId = $existingId;
                 $evalModel->saveEvaluationResults($evaluationId, $results);
                 // refresh evaluator fields
-                $db->query('UPDATE evaluations SET evaluator_name=:en, evaluator_title=:et, evaluation_date=:ed, notes=:notes WHERE id=:id');
-                $db->bind(':en', $evaluatorName);
-                $db->bind(':et', $evaluatorTitle);
+                $db->query('UPDATE evaluations SET evaluator_employee_id=:eval_emp, evaluator_name=:en, evaluator_title=:et, evaluation_date=:ed, notes=:notes WHERE id=:id');
+                $db->bind(':eval_emp', $resolvedEvaluator['employee_id']);
+                $db->bind(':en', $resolvedEvaluator['name']);
+                $db->bind(':et', $resolvedEvaluator['title']);
                 $db->bind(':ed', $evalDate);
                 $db->bind(':notes', $evaluatorNote);
                 $db->bind(':id', $evaluationId);
@@ -677,21 +685,14 @@ class EvaluationController extends Controller {
                     $this->json(['error' => 'الموظف غير موجود'], 404);
                     return;
                 }
-                // CD-040.2: احترم evaluator_employee_id المُرسل من النموذج إن وُجد،
-                // وإلا استخدم مستخدم الجلسة. ثم اجلب الاسم/الصفة من سجل ذلك الموظف
-                // لضمان تطابق المعرف مع الاسم (كان يُتجاهل ويُحفظ من الجلسة).
-                $user = Auth::user();
-                $postedEvalId = (int)($_POST['evaluator_employee_id'] ?? 0);
-                $evaluatorEmpId = $postedEvalId > 0
-                    ? $postedEvalId
-                    : ($user && !empty($user->employee_id) ? (int)$user->employee_id : null);
-                if ($evaluatorEmpId) {
-                    $evalEmp = $empModel->findById($evaluatorEmpId);
-                    if ($evalEmp) {
-                        $evaluatorName = $evalEmp->full_name;
-                        $evaluatorTitle = $evaluatorTitle ?: ($evalEmp->position_title ?? '');
-                    }
+                // DIR-UAT-FIXES-PHASE2/1.2: المقيّم إما موظف مسجّل (ربط) أو نص حر — بدون 0.
+                if ($resolvedEvaluator['error'] !== null) {
+                    $this->json(['error' => $resolvedEvaluator['error']], 400);
+                    return;
                 }
+                $evaluatorEmpId = $resolvedEvaluator['employee_id'];
+                $evaluatorName = $resolvedEvaluator['name'];
+                $evaluatorTitle = $resolvedEvaluator['title'];
                 // template target → evaluation_type
                 $db->query('SELECT target_type FROM form_templates WHERE id=:id');
                 $db->bind(':id', $templateId);

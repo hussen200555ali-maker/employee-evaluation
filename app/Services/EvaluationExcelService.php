@@ -322,7 +322,7 @@ final class EvaluationExcelService
                 if(in_array($targetType,['course','workshop'],true)){
                     $entityName=trim((string)($fullName));
                     $branchIdVal=$branchMap[$branchName]??null;
-                    $deptIdVal=$departmentMap[$departmentName]??null;
+                    $deptIdVal=$this->resolveDepartmentId($departmentMap,$departmentName,$branchIdVal);
                     $startDateVal=$payload['start_date']??date('Y-m-d');
                     $endDateVal=$payload['end_date']??date('Y-m-d');
                     $statusVal='completed';
@@ -360,12 +360,16 @@ final class EvaluationExcelService
                     $unitType=trim((string)($payload['unit_type']??''));
                     $unitCode=trim((string)($payload['unit_code']??''));
                     $period=trim((string)($payload['period']??''));
-                    $resolvedEntityType=($unitType==='department'||(!in_array($unitType,['branch','department'],true)&&isset($departmentMap[$unitCode])))?'department':'branch';
+                    $unitBranchId=$branchMap[$branchName]??null;
+                    $resolvedEntityType=($unitType==='department'||(!in_array($unitType,['branch','department'],true)&&!isset($branchMap[$unitCode])&&$this->departmentNameExists($departmentMap,$unitCode)))?'department':'branch';
                     $unitId=(int)($payload['_unit_id']??0);
                     if($unitId<=0){
                         if($resolvedEntityType==='branch'&&isset($branchMap[$unitCode])){ $unitId=$branchMap[$unitCode]; }
-                        elseif($resolvedEntityType==='department'&&isset($departmentMap[$unitCode])){ $unitId=$departmentMap[$unitCode]; }
-                        else { throw new RuntimeException('الوحدة غير موجودة: '.$unitCode); }
+                        elseif($resolvedEntityType==='department'){
+                            $resolvedUnitDeptId=$this->resolveDepartmentId($departmentMap,$unitCode,$unitBranchId);
+                            if($resolvedUnitDeptId!==null){ $unitId=$resolvedUnitDeptId; }
+                        }
+                        if($unitId<=0){ throw new RuntimeException('الوحدة غير موجودة أو لا تتبع الفرع: '.$unitCode); }
                     }
                     $scheduleId=(int)($payload['_schedule_id']??0);
                     if($scheduleId<=0){
@@ -380,7 +384,7 @@ final class EvaluationExcelService
                         }
                     }
                     $branchIdVal=$branchMap[$branchName]??null;
-                    $deptIdVal=$departmentMap[$departmentName]??null;
+                    $deptIdVal=$this->resolveDepartmentId($departmentMap,$departmentName,$branchIdVal);
                     $evalData=[
                         'template_id'=>$templateId,'entity_type'=>$resolvedEntityType,'entity_id'=>$unitId,
                         'context_type'=>null,'context_id'=>null,'schedule_id'=>$scheduleId,
@@ -431,7 +435,7 @@ final class EvaluationExcelService
                     }
                     if($employee===false){
                         $bId=$branchMap[$branchName]??null;
-                        $dId=$departmentMap[$departmentName]??null;
+                        $dId=$this->resolveDepartmentId($departmentMap,$departmentName,$bId);
                         if($empCode!==''){
                             $check=$pdo->prepare('SELECT id FROM employees WHERE emp_code=:code LIMIT 1');
                             $check->execute(['code'=>$empCode]);
@@ -665,7 +669,13 @@ final class EvaluationExcelService
             }
             if($branchName===''&&$departmentName===''){ $errors[]=['code'=>'BRANCH_OR_DEPT_REQUIRED','message'=>'يجب إدخال الفرع أو القسم على الأقل.','column'=>'B']; }
             if($branchName!==''&&!isset($branchMap[$branchName])){ $errors[]=['code'=>'BRANCH_NOT_FOUND','message'=>'الفرع '.$branchName.' غير موجود.','column'=>'B']; }
-            if($departmentName!==''&&!isset($departmentMap[$departmentName])){ $errors[]=['code'=>'DEPARTMENT_NOT_FOUND','message'=>'القسم '.$departmentName.' غير موجود.','column'=>'C']; }
+            if($departmentName!==''){
+                if(!$this->departmentNameExists($departmentMap,$departmentName)){
+                    $errors[]=['code'=>'DEPARTMENT_NOT_FOUND','message'=>'القسم '.$departmentName.' غير موجود.','column'=>'C'];
+                } elseif($branchName!=='' && isset($branchMap[$branchName]) && $this->resolveDepartmentId($departmentMap,$departmentName,(int)$branchMap[$branchName])===null){
+                    $errors[]=['code'=>'DEPARTMENT_BRANCH_MISMATCH','message'=>'القسم '.$departmentName.' لا يتبع الفرع '.$branchName.'.','column'=>'C'];
+                }
+            }
             if($startDate!==''&&$this->parseFlexibleDate($startDate)===null){ $errors[]=['code'=>'DATE_INVALID','message'=>'صيغة تاريخ البداية غير صحيحة. استخدم YYYY-MM-DD أو DD-MM-YYYY.','column'=>'D']; }
             if($endDate!==''&&$this->parseFlexibleDate($endDate)===null){ $errors[]=['code'=>'DATE_INVALID','message'=>'صيغة تاريخ النهاية غير صحيحة. استخدم YYYY-MM-DD أو DD-MM-YYYY.','column'=>'E']; }
         } elseif($targetType==='unit'){
@@ -680,8 +690,17 @@ final class EvaluationExcelService
                     else $payload['_unit_id']=$branchMap[$uc];
                 }
                 if($ut==='department'||$ut===''){
-                    if(!isset($departmentMap[$uc])) $errors[]=['code'=>'UNIT_NOT_FOUND','message'=>'القسم '.$uc.' غير موجود في النظام.','column'=>'B'];
-                    else $payload['_unit_id']=$departmentMap[$uc];
+                    if(!$this->departmentNameExists($departmentMap,$uc)){
+                        $errors[]=['code'=>'UNIT_NOT_FOUND','message'=>'القسم '.$uc.' غير موجود في النظام.','column'=>'B'];
+                    } else {
+                        $unitBranchId=$branchName!==''?($branchMap[$branchName]??null):null;
+                        $resolvedUnitDeptId=$this->resolveDepartmentId($departmentMap,$uc,$unitBranchId);
+                        if($resolvedUnitDeptId===null){
+                            $errors[]=['code'=>'UNIT_NOT_FOUND','message'=>'القسم '.$uc.' لا يتبع الفرع المحدد.','column'=>'B'];
+                        } else {
+                            $payload['_unit_id']=$resolvedUnitDeptId;
+                        }
+                    }
                 }
             }
             if($period===''){ $errors[]=['code'=>'SCHEDULE_MISMATCH','message'=>'الفترة (YYYY-MM أو schedule_id) مطلوبة للوحدة.','column'=>'C']; }
@@ -693,7 +712,13 @@ final class EvaluationExcelService
                 if(!preg_match('/^\d{4}-\d{2}$/',$period)){ $errors[]=['code'=>'SCHEDULE_MISMATCH','message'=>'صيغة الفترة غير صحيحة. استخدم YYYY-MM مثل 2026-01.','column'=>'C']; }
             }
             if($branchName!=='' && !isset($branchMap[$branchName])){ $errors[]=['code'=>'BRANCH_NOT_FOUND','message'=>'الفرع '.$branchName.' غير موجود.','column'=>'D']; }
-            if($departmentName!=='' && !isset($departmentMap[$departmentName])){ $errors[]=['code'=>'DEPARTMENT_NOT_FOUND','message'=>'القسم '.$departmentName.' غير موجود.','column'=>'E']; }
+            if($departmentName!==''){
+                if(!$this->departmentNameExists($departmentMap,$departmentName)){
+                    $errors[]=['code'=>'DEPARTMENT_NOT_FOUND','message'=>'القسم '.$departmentName.' غير موجود.','column'=>'E'];
+                } elseif($branchName!=='' && isset($branchMap[$branchName]) && $this->resolveDepartmentId($departmentMap,$departmentName,(int)$branchMap[$branchName])===null){
+                    $errors[]=['code'=>'DEPARTMENT_BRANCH_MISMATCH','message'=>'القسم '.$departmentName.' لا يتبع الفرع '.$branchName.'.','column'=>'E'];
+                }
+            }
         } elseif(in_array($targetType,['employee_in_course','employee_in_workshop'],true)){
             $ctxLabel=$targetType==='employee_in_course'?'الدورة':'الورشة';
             $programTitle=trim((string)($payload['program_title']??''));
@@ -706,16 +731,16 @@ final class EvaluationExcelService
             if($programBranch===''){ $errors[]=['code'=>'PROGRAM_BRANCH_REQUIRED','message'=>'الفرع المنفذ مطلوب.','column'=>'B']; }
             elseif(!isset($branchMap[$programBranch])){ $errors[]=['code'=>'PROGRAM_BRANCH_NOT_FOUND','message'=>'الفرع المنفذ '.$programBranch.' غير موجود.','column'=>'B']; }
             if($programDepartment===''){ $errors[]=['code'=>'PROGRAM_DEPARTMENT_REQUIRED','message'=>'القسم المنفذ مطلوب.','column'=>'C']; }
-            elseif(!isset($departmentMap[$programDepartment])){ $errors[]=['code'=>'PROGRAM_DEPARTMENT_NOT_FOUND','message'=>'القسم المنفذ '.$programDepartment.' غير موجود.','column'=>'C']; }
+            elseif(!$this->departmentNameExists($departmentMap,$programDepartment)){ $errors[]=['code'=>'PROGRAM_DEPARTMENT_NOT_FOUND','message'=>'القسم المنفذ '.$programDepartment.' غير موجود.','column'=>'C']; }
             if($programStart===''||$this->parseFlexibleDate($programStart)===null){ $errors[]=['code'=>'PROGRAM_DATE_INVALID','message'=>'تاريخ بدء '.$ctxLabel.' مطلوب بصيغة YYYY-MM-DD أو DD-MM-YYYY.','column'=>'D']; }
             if($programEnd===''||$this->parseFlexibleDate($programEnd)===null){ $errors[]=['code'=>'PROGRAM_DATE_INVALID','message'=>'تاريخ انتهاء '.$ctxLabel.' مطلوب بصيغة YYYY-MM-DD أو DD-MM-YYYY.','column'=>'E']; }
             $startNorm=$this->parseFlexibleDate($programStart);
             $endNorm=$this->parseFlexibleDate($programEnd);
             if($startNorm!==null&&$endNorm!==null&&$startNorm>=$endNorm){ $errors[]=['code'=>'PROGRAM_DATE_RANGE','message'=>'تاريخ بدء '.$ctxLabel.' يجب أن يسبق تاريخ الانتهاء.','column'=>'E']; }
             if($programResponsible===''){ $errors[]=['code'=>'PROGRAM_RESPONSIBLE_REQUIRED','message'=>'اسم مسؤول '.$ctxLabel.' مطلوب.','column'=>'F']; }
-            if($programBranch!==''&&$programDepartment!==''&&isset($branchMap[$programBranch])&&isset($departmentMap[$programDepartment])){
-                $programDeptBranchId=$this->getDepartmentBranchId($programDepartment);
-                if($programDeptBranchId!==null&&$programDeptBranchId!==(int)$branchMap[$programBranch]){
+            if($programBranch!==''&&$programDepartment!==''&&isset($branchMap[$programBranch])&&$this->departmentNameExists($departmentMap,$programDepartment)){
+                $programDeptId=$this->resolveDepartmentId($departmentMap,$programDepartment,(int)$branchMap[$programBranch]);
+                if($programDeptId===null){
                     $errors[]=['code'=>'PROGRAM_DEPARTMENT_BRANCH_MISMATCH','message'=>'القسم المنفذ '.$programDepartment.' لا يتبع الفرع المنفذ '.$programBranch.'.','column'=>'C'];
                 }
             }
@@ -746,10 +771,10 @@ final class EvaluationExcelService
             if($existingEmployee===false||$existingEmployee===null){
                 $payload['_is_new_employee'] = true;
                 if($branchName!==''&&!isset($branchMap[$branchName])){ $errors[]=['code'=>'BRANCH_NOT_FOUND','message'=>'الفرع '.$branchName.' غير موجود في النظام.','column'=>'D']; }
-                if($departmentName!==''&&!isset($departmentMap[$departmentName])){ $errors[]=['code'=>'DEPARTMENT_NOT_FOUND','message'=>'القسم '.$departmentName.' غير موجود في النظام.','column'=>'E']; }
-                if($branchName!==''&&$departmentName!==''&&isset($branchMap[$branchName])&&isset($departmentMap[$departmentName])){
-                    $deptBranchId=$this->getDepartmentBranchId($departmentName);
-                    if($deptBranchId!==null&&$deptBranchId!==(int)$branchMap[$branchName]){
+                if($departmentName!==''){
+                    if(!$this->departmentNameExists($departmentMap,$departmentName)){
+                        $errors[]=['code'=>'DEPARTMENT_NOT_FOUND','message'=>'القسم '.$departmentName.' غير موجود في النظام.','column'=>'E'];
+                    } elseif($branchName!=='' && isset($branchMap[$branchName]) && $this->resolveDepartmentId($departmentMap,$departmentName,(int)$branchMap[$branchName])===null){
                         $errors[]=['code'=>'DEPARTMENT_BRANCH_MISMATCH','message'=>'القسم '.$departmentName.' لا يتبع الفرع '.$branchName.'.','column'=>'E'];
                     }
                 }
@@ -877,7 +902,7 @@ final class EvaluationExcelService
                 AND tp.start_date=:sd AND tp.end_date=:ed';
         $params=['type'=>$type,'title'=>$title,'branch'=>$branchName,'sd'=>$startDate,'ed'=>$endDate];
         if($departmentName===''){ $sql.=' AND tp.executing_department_id IS NULL'; }
-        else { $sql.=' AND d.name=:dept'; $params['dept']=$departmentName; }
+        else { $sql.=' AND d.name=:dept AND d.branch_id=tp.executing_branch_id'; $params['dept']=$departmentName; }
         $sql.=' ORDER BY tp.id ASC LIMIT 1';
         $q=$this->database->getPdo()->prepare($sql);
         $q->execute($params);
@@ -894,7 +919,11 @@ final class EvaluationExcelService
         $existing=$this->findProgramId($type,$title,$branchName,$departmentName,$startDate,$endDate);
         if($existing>0){ return $existing; }
         $branchId=(int)($branchMap[$branchName]??0);
-        $deptId=$departmentName!==''?(int)($departmentMap[$departmentName]??0):null;
+        $deptId=null;
+        if($departmentName!==''){
+            $deptId=$this->resolveDepartmentId($departmentMap,$departmentName,$branchId>0?$branchId:null);
+            if($deptId===null){ throw new RuntimeException('القسم المنفذ غير موجود أو لا يتبع الفرع: '.$departmentName); }
+        }
         if($branchId<=0){ throw new RuntimeException('الفرع المنفذ غير موجود: '.$branchName); }
         $pdo=$this->database->getPdo();
         $catalogId=null;
@@ -1133,20 +1162,65 @@ final class EvaluationExcelService
     private function getBranchNames(): array { return array_keys($this->getBranchMap()); }
     private function getDepartmentMap(): array
     {
-        $rows=$this->database->getPdo()->query('SELECT id, name FROM departments')->fetchAll(PDO::FETCH_ASSOC);
-        $map=[]; foreach($rows as $row){ $map[trim((string)$row['name'])]=(int)$row['id']; }
+        // DIR-UAT-FIXES-PHASE2/1.3: خريطة الأقسام مقيّدة بالفرع — المفتاح (branch_id|name).
+        // تبقى الأسماء الفريدة متاحة كمفاتيح مسطحة للتوافق مع المسارات القديمة.
+        $rows=$this->database->getPdo()->query('SELECT id, name, branch_id FROM departments')->fetchAll(PDO::FETCH_ASSOC);
+        $map=[]; $byName=[];
+        foreach($rows as $row){
+            $name=trim((string)$row['name']);
+            $branchId=$row['branch_id']!==null?(int)$row['branch_id']:0;
+            $map[$branchId.'|'.$name]=(int)$row['id'];
+            $byName[$name][]= (int)$row['id'];
+        }
+        foreach($byName as $name=>$ids){
+            if(count($ids)===1){ $map[$name]=$ids[0]; }
+        }
         return $map;
     }
     private function getDepartmentNames(): array { return array_keys($this->getDepartmentMap()); }
+
+    /**
+     * DIR-UAT-FIXES-PHASE2/1.3: حل قسم مقيد بالفرع.
+     * عند وجود branchId لا يُقبل إلا قسم تابع لنفس الفرع؛ وإلا null.
+     */
+    private function resolveDepartmentId(array $departmentMap, string $departmentName, ?int $branchId): ?int
+    {
+        $departmentName=trim($departmentName);
+        if($departmentName===''){ return null; }
+        if($branchId!==null){
+            $key=((int)$branchId).'|'.$departmentName;
+            return isset($departmentMap[$key]) ? (int)$departmentMap[$key] : null;
+        }
+        return isset($departmentMap[$departmentName]) ? (int)$departmentMap[$departmentName] : null;
+    }
+
+    /** هل يوجد قسم بهذا الاسم في أي فرع؟ (لتمييز "غير موجود" عن "لا يتبع الفرع"). */
+    private function departmentNameExists(array $departmentMap, string $departmentName): bool
+    {
+        $departmentName=trim($departmentName);
+        if($departmentName===''){ return false; }
+        if(isset($departmentMap[$departmentName])){ return true; }
+        $suffix='|'.$departmentName;
+        foreach($departmentMap as $key=>$id){
+            if(is_string($key) && substr($key,-strlen($suffix))===$suffix){ return true; }
+        }
+        return false;
+    }
     /**
      * جلب branch_id لقسم معين — للتحقق من تبعية القسم للفرع.
      * @param string $deptName اسم القسم
      * @return int|null معرف الفرع أو null
      */
-    private function getDepartmentBranchId(string $deptName): ?int
+    private function getDepartmentBranchId(string $deptName, ?int $branchId = null): ?int
     {
-        $q=$this->database->getPdo()->prepare('SELECT branch_id FROM departments WHERE name=:name LIMIT 1');
-        $q->execute(['name'=>$deptName]);
+        // DIR-UAT-FIXES-PHASE2/1.3: القيد بالفرع عند توفره.
+        if($branchId!==null){
+            $q=$this->database->getPdo()->prepare('SELECT branch_id FROM departments WHERE name=:name AND branch_id=:bid LIMIT 1');
+            $q->execute(['name'=>$deptName,'bid'=>$branchId]);
+        } else {
+            $q=$this->database->getPdo()->prepare('SELECT branch_id FROM departments WHERE name=:name LIMIT 1');
+            $q->execute(['name'=>$deptName]);
+        }
         $r=$q->fetch(PDO::FETCH_ASSOC);
         return $r ? (int)$r['branch_id'] : null;
     }

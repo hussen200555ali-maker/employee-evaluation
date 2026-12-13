@@ -9,6 +9,7 @@ use App\Models\Employee;
 use App\Models\Evaluation;
 use App\Models\Template;
 use App\Services\AveragesEngine;
+use App\Services\EvaluatorResolver;
 
 /**
  * CD-022 — Bulk Evaluation Controller
@@ -35,12 +36,13 @@ final class BulkEvaluationController extends Controller
         $branches = $db->fetchAll();
 
         // Get current user's employee info for evaluator fields
-        $user = Auth::user();
+        // DIR-UAT-FIXES-PHASE2/1.2: القيم الافتراضية من users.employee_id في DB (لا من الجلسة).
+        $userEmployeeId = EvaluatorResolver::currentUserEmployeeId((int)Auth::id());
         $evaluatorName = '';
         $evaluatorTitle = '';
-        if ($user && !empty($user->employee_id)) {
+        if ($userEmployeeId !== null) {
             $empModel = new Employee();
-            $emp = $empModel->findById((int)$user->employee_id);
+            $emp = $empModel->findById($userEmployeeId);
             if ($emp) {
                 $evaluatorName = $emp->full_name;
                 $evaluatorTitle = $emp->position_title ?? '';
@@ -282,9 +284,22 @@ final class BulkEvaluationController extends Controller
             return;
         }
 
+        // DIR-UAT-FIXES-PHASE2/1.2: حل المقيّم قبل أي كتابة — لا 0 أبداً.
+        $resolvedEvaluator = EvaluatorResolver::resolve(
+            (int)($_POST['evaluator_employee_id'] ?? 0),
+            $evaluatorName,
+            $evaluatorTitle
+        );
+        if ($resolvedEvaluator['error'] !== null) {
+            $this->json(['error' => $resolvedEvaluator['error']], 400);
+            return;
+        }
+        $evaluatorName  = $resolvedEvaluator['name'];
+        $evaluatorTitle = $resolvedEvaluator['title'];
+
         $db->beginTransaction();
         try {
-            $evaluationId = $this->createEvaluation($employeeId, $templateId, $evalDate, $evaluatorName, $evaluatorTitle, $evaluatorNote);
+            $evaluationId = $this->createEvaluation($employeeId, $templateId, $evalDate, $evaluatorName, $evaluatorTitle, $evaluatorNote, $resolvedEvaluator['employee_id']);
             $this->saveResults($evaluationId, $results, $templateId, (int)($_POST['final_grade_id'] ?? 0));
 
             // CD-037: context + sync program_participants (parity with bulkSave)
@@ -332,9 +347,23 @@ final class BulkEvaluationController extends Controller
 
         $templateId = (int)($data['template_id'] ?? 0);
         $evalDate   = $data['evaluation_date'] ?? date('Y-m-d');
-        $evaluatorName  = $data['evaluator_name'] ?? '';
-        $evaluatorTitle = $data['evaluator_title'] ?? '';
+        $evaluatorName  = trim((string)($data['evaluator_name'] ?? ''));
+        $evaluatorTitle = trim((string)($data['evaluator_title'] ?? ''));
         $evaluations    = $data['evaluations'];
+
+        // DIR-UAT-FIXES-PHASE2/1.2: مقيّم مركزي — ربط اختياري أو نص حر، ولا 0.
+        $resolvedEvaluator = EvaluatorResolver::resolve(
+            (int)($data['evaluator_employee_id'] ?? 0),
+            $evaluatorName,
+            $evaluatorTitle
+        );
+        if ($resolvedEvaluator['error'] !== null) {
+            $this->json(['error' => $resolvedEvaluator['error']], 400);
+            return;
+        }
+        $evaluatorName  = $resolvedEvaluator['name'];
+        $evaluatorTitle = $resolvedEvaluator['title'];
+        $evaluatorEmployeeId = $resolvedEvaluator['employee_id'];
 
         if ($templateId < 1) {
             $this->json(['error' => 'قالب غير محدد'], 400);
@@ -434,7 +463,7 @@ final class BulkEvaluationController extends Controller
                     // v39: ملاحظة مستقلة لكل موظف داخل الدفعة
                     $evaluatorNote = $this->cleanEvaluatorNote($item['evaluator_notes'] ?? '');
                     $perEmpGradeId = (int)($item['final_grade_id'] ?? 0);
-                    $evaluationId = $this->createEvaluation($employeeId, $templateId, $evalDate, $evaluatorName, $evaluatorTitle, $evaluatorNote);
+                    $evaluationId = $this->createEvaluation($employeeId, $templateId, $evalDate, $evaluatorName, $evaluatorTitle, $evaluatorNote, $evaluatorEmployeeId);
                     $this->saveResults($evaluationId, $results, $templateId, $perEmpGradeId);
 
                     // DIR-TEMPLATE-BUILDER-COMPREHENSIVE-FIX-V1.0/BUG-1/BUG-4:
@@ -516,7 +545,7 @@ final class BulkEvaluationController extends Controller
 
     // === Private helpers ===
 
-    private function createEvaluation(int $employeeId, int $templateId, string $date, string $evalName, string $evalTitle, ?string $evalNote = null): int
+    private function createEvaluation(int $employeeId, int $templateId, string $date, string $evalName, string $evalTitle, ?string $evalNote = null, ?int $evaluatorEmployeeId = null): int
     {
         $db = Database::getInstance();
         $userId = (int)Auth::id();
@@ -526,9 +555,14 @@ final class BulkEvaluationController extends Controller
         $db->bind(':id', $userId);
         if (!$db->fetch()) $userId = 1;
 
-        // Get evaluator employee_id
-        $user = Auth::user();
-        $evaluatorEmpId = $user && !empty($user->employee_id) ? (int)$user->employee_id : null;
+        // DIR-UAT-FIXES-PHASE2/1.2: ربط اختياري — لا يُرسل 0 أبداً.
+        $resolvedEvaluator = EvaluatorResolver::resolve($evaluatorEmployeeId, $evalName, $evalTitle);
+        if ($resolvedEvaluator['error'] !== null) {
+            throw new \RuntimeException($resolvedEvaluator['error']);
+        }
+        $evalName = $resolvedEvaluator['name'];
+        $evalTitle = $resolvedEvaluator['title'];
+        $evaluatorEmpId = $resolvedEvaluator['employee_id'];
 
         // Get template target_type for evaluation_type
         $db->query('SELECT target_type FROM form_templates WHERE id = :id');

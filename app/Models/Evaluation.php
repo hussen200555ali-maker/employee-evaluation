@@ -90,6 +90,10 @@ class Evaluation extends Model {
      * @return mixed - ID ط§ظ„طھظ‚ظٹظٹظ… ط§ظ„ط¬ط¯ظٹط¯ ط¹ظ†ط¯ ط§ظ„ظ†ط¬ط§ط­, ط£ظˆ false ط¹ظ†ط¯ ط§ظ„ظپط´ظ„.
      */
      public function create($data) {
+        // DIR-UAT-FIXES-PHASE2/1.2: لا يُرسل 0 إلى evaluator_employee_id — القيمة NULL عند عدم الربط.
+        $data['evaluator_employee_id'] = (!empty($data['evaluator_employee_id']) && (int)$data['evaluator_employee_id'] > 0)
+            ? (int)$data['evaluator_employee_id']
+            : null;
         $isUnit = !empty($data['entity_type']) && in_array($data['entity_type'], ['branch','department','course','workshop']);
         if ($isUnit) {
             $sql = "INSERT INTO evaluations (

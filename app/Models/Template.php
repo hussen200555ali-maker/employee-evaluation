@@ -328,7 +328,7 @@ public function getTemplateWithStructure($id) {
             $criterion = [
                 'name'        => urldecode($c_data['name']),
                 'description' => urldecode($c_data['description']),
-                'weight'      => (float)($c_data['weight']),
+                'weight'      => round((float)($c_data['weight'] ?? 0), 2),
                 'sections'    => []
             ];
 
@@ -352,7 +352,7 @@ public function getTemplateWithStructure($id) {
                         'name'             => urldecode($s_data['name']),
                         'description'      => urldecode($s_data['description']),
                         'type'             => $type,
-                        'weight'           => (float)($s_data['weight']),
+                        'weight'           => round((float)($s_data['weight'] ?? 0), 2),
                         'min_value'        => $s_data['min_value'] ?: null,
                         'max_value'        => $s_data['max_value'] ?: null,
                         'options'          => $options,

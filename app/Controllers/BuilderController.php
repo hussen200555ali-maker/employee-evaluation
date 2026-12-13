@@ -202,6 +202,18 @@ class BuilderController extends Controller {
             return null;
         }
 
+        // DIR-UAT-FIXES-PHASE2/1.1: توحيد كل وزن إلى منزلتين قبل حساب المجاميع.
+        foreach ($criteriaStructure as &$criterion) {
+            $criterion['weight'] = round((float)($criterion['weight'] ?? 0), 2);
+            if (isset($criterion['sections']) && is_array($criterion['sections'])) {
+                foreach ($criterion['sections'] as &$section) {
+                    $section['weight'] = round((float)($section['weight'] ?? 0), 2);
+                }
+                unset($section);
+            }
+        }
+        unset($criterion);
+
         $tolerance = 0.01;
         $isDescriptive = ($evaluationMode === 'descriptive');
         $nonWeightedTypes = ['textarea', 'text', 'overall_grade'];
