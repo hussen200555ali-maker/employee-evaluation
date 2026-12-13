@@ -47,6 +47,36 @@ class Auth {
         return $_SESSION['user_object'] ?? false;
     }
 
+    /** DIR-UAT-FIXES-PHASE2/3.1: هل تم تحديث user_object في هذا الطلب؟ (منع تكرار استعلام الاسم) */
+    private static $userRefreshedThisRequest = false;
+
+    /**
+     * DIR-UAT-FIXES-PHASE2/3.1 — إعادة جلب user_object من قاعدة البيانات.
+     * يحل مشكلة ظهور الاسم القديم في «حسابي»/الشريط الجانبي الناتج عن لقطة الجلسة.
+     * يُنفَّذ استعلام واحد فقط لكل طلب افتراضيًا؛ مرّر $force=true لإجبار التحديث.
+     * @return object|false
+     */
+    public static function refreshUser(bool $force = false) {
+        if (!self::check()) {
+            return false;
+        }
+        if (self::$userRefreshedThisRequest && !$force) {
+            return $_SESSION['user_object'] ?? false;
+        }
+        self::$userRefreshedThisRequest = true;
+        try {
+            $userModel = new User();
+            $fresh = $userModel->findById((int)self::id());
+            if ($fresh) {
+                $_SESSION['user_object'] = $fresh;
+            }
+        } catch (\Throwable $e) {
+            // لا نُسقط الطلب عند تعذّر التحديث — نُبقي آخر لقطة معروفة.
+            error_log('Auth::refreshUser فشل - ' . $e->getMessage());
+        }
+        return $_SESSION['user_object'] ?? false;
+    }
+
     /**
      * يقوم بتسجيل خروج المستخدم.
      */

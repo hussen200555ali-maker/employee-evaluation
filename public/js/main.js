@@ -1004,7 +1004,7 @@ if (workshopsBranchesAccordion) {
                     <div class="accordion" id="departmentsAccordion-${branchId}">`;
 
                 departments.forEach(dept => {
-                    const avgScore = parseFloat(dept.average_score || 0).toFixed(1);
+                    const avgScore = parseFloat(dept.average_score || 0).toFixed(2);
                     departmentsHtml += `
                         <div class="accordion-item">
                             <h2 class="accordion-header">

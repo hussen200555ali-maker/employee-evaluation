@@ -1,6 +1,9 @@
 <?php
 use App\Core\Auth;
 
+// DIR-UAT-FIXES-PHASE2/3.1: ضمان أن الاسم المعروض في الشريط الجانبي محدَّث من DB.
+Auth::refreshUser();
+
 // المسار الحالي (بدون استعلام) بعد إزالة بادئة APP_URL — لاستخدامه في تحديد الرابط النشط.
 $__currentRaw = parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_PATH) ?: '';
 $__basePath = parse_url(APP_URL, PHP_URL_PATH) ?: '';

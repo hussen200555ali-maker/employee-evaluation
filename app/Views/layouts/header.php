@@ -1,5 +1,8 @@
 <?php
 use App\Core\Auth;
+
+// DIR-UAT-FIXES-PHASE2/3.1: تحديث user_object من DB عند كل طلب (يمنع عرض الاسم القديم من الجلسة).
+Auth::refreshUser();
 ?>
 <!DOCTYPE html>
 <html lang="ar" dir="rtl">

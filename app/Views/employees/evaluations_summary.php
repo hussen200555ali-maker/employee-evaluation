@@ -248,7 +248,7 @@ if (!empty($evaluationsByYear)) {
             <div class="year-card-body">
                 <div class="year-card-top">
                     <div class="score-ring" style="--score:<?php echo $scoreClamped; ?>">
-                        <span><?php echo rtrim(rtrim(number_format($scoreClamped,1),'0'),'.'); ?>%</span>
+                        <span><?php echo rtrim(rtrim(number_format($scoreClamped,2),'0'),'.'); ?>%</span>
                     </div>
 
                     <?php if ($summary->evaluations_count > 1): ?>
