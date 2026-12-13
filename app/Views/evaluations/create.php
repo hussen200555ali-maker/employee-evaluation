@@ -766,11 +766,54 @@ function cd040_showQuickAdd(id){
 function cd040_hideQuickAdd(id){var el=document.getElementById(id);if(el)el.classList.remove('show');}
 function cd040_saveQuickAddEmp(){cd040_doQuickAdd('quickAddEmp','qaEmpCode','qaEmpName','qaEmpBranch','qaEmpDept','qaEmpPos','emp');}
 function cd040_saveQuickAddEval(){cd040_doQuickAdd('quickAddEval','qaEvalCode','qaEvalName','qaEvalBranch','qaEvalDept','qaEvalPos','eval');}
+/* DIR-UAT-FIXES-PHASE2/2.3: رسالة inline ثابتة بجانب حقل الرقم الوظيفي + زر «استخدام الموظف الموجود». */
+function cd040_qaInlineError(anchor, msg, onUseExisting){
+  if(!anchor) return;
+  var host=anchor.closest('.cd040-qa-field')||anchor.parentElement; if(!host) return;
+  var box=host.querySelector('.cd040-qa-inline-err');
+  if(!box){ box=document.createElement('div'); box.className='cd040-qa-inline-err'; host.appendChild(box); }
+  box.style.cssText='margin-top:6px;padding:6px 10px;background:#fef2f2;border:1px solid #fecaca;border-radius:6px;color:#991b1b;font-size:12px;font-weight:600;display:flex;align-items:center;gap:8px;flex-wrap:wrap;';
+  box.innerHTML='';
+  var span=document.createElement('span'); span.textContent=msg||''; box.appendChild(span);
+  if(typeof onUseExisting==='function'){
+    var btn=document.createElement('button'); btn.type='button'; btn.className='cd040-btn cd040-btn-l';
+    btn.style.cssText='padding:3px 8px;font-size:11px;'; btn.textContent='استخدام الموظف الموجود';
+    btn.onclick=onUseExisting; box.appendChild(btn);
+  }
+}
+function cd040_qaClearInline(anchor){
+  if(!anchor) return;
+  var host=anchor.closest('.cd040-qa-field')||anchor.parentElement;
+  var box=host&&host.querySelector('.cd040-qa-inline-err');
+  if(box){ box.innerHTML=''; box.style.display='none'; }
+}
+function cd040_applyQuickAdd(formId,emp,target,codeId,nameId,branchId,deptId,posId){
+  if(target==='emp'){
+    document.getElementById('employee_id').value=emp.id;
+    document.getElementById('empSelName').textContent=emp.full_name;
+    document.getElementById('empSelCode').textContent='('+(emp.emp_code||'')+')';
+    document.getElementById('empSelected').classList.add('show');
+  }else{
+    document.getElementById('evaluator_employee_id').value=emp.id;
+    document.getElementById('evalSearch').value=emp.full_name;
+    document.getElementById('evalSelName').textContent=emp.full_name;
+    document.getElementById('evalSelected').classList.add('show');
+    document.getElementById('evalNameInput').value=emp.full_name;
+  }
+  cd040_hideQuickAdd(formId);
+  var c=document.getElementById(codeId); if(c) c.value='';
+  var n=document.getElementById(nameId); if(n) n.value='';
+  var b=document.getElementById(branchId); if(b) b.value='';
+  var d=document.getElementById(deptId); if(d){ d.innerHTML='<option value="">— اختر —</option>'; d.disabled=true; }
+  var p=document.getElementById(posId); if(p) p.value='';
+  cd040_qaClearInline(c);
+}
 function cd040_doQuickAdd(formId,codeId,nameId,branchId,deptId,posId,target){
   var code=document.getElementById(codeId).value.trim();
   var name=document.getElementById(nameId).value.trim();
   var branch=document.getElementById(branchId).value;
   var dept=document.getElementById(deptId).value;
+  var codeEl=document.getElementById(codeId);
   if(!code && !name){cd040_toast('⚠️ الرقم الوظيفي أو الاسم مطلوب','#c62828');return;}
   if(!branch){cd040_toast('⚠️ الفرع مطلوب','#c62828');return;}
   var fd=new FormData();
@@ -779,31 +822,27 @@ function cd040_doQuickAdd(formId,codeId,nameId,branchId,deptId,posId,target){
   fd.append('branch_id',branch);fd.append('department_id',dept||0);
   fd.append('position_id',pos);
   fd.append('_token',document.querySelector('input[name=_token],input[name=_csrf]')?.value||'');
+  cd040_qaClearInline(codeEl);
   fetch(CD040_APP_URL+'/api/employees/quick-add',{method:'POST',body:fd,headers:{'X-Requested-With':'XMLHttpRequest'}})
-    .then(function(r){return r.json();})
-    .then(function(res){
-      if(res.success&&res.employee){
-        cd040_hideQuickAdd(formId);
-        var emp=res.employee;
-        if(target==='emp'){
-          document.getElementById('employee_id').value=emp.id;
-          document.getElementById('empSelName').textContent=emp.full_name;
-          document.getElementById('empSelCode').textContent='('+(emp.emp_code||'')+')';
-          document.getElementById('empSelected').classList.add('show');
-        }else{
-          document.getElementById('evaluator_employee_id').value=emp.id;
-          document.getElementById('evalSearch').value=emp.full_name;
-          document.getElementById('evalSelName').textContent=emp.full_name;
-          document.getElementById('evalSelected').classList.add('show');
-          document.getElementById('evalNameInput').value=emp.full_name;
-        }
+    .then(function(r){ return r.json().catch(function(){return {};}).then(function(res){ return {ok:r.ok,status:r.status,res:res||{}}; }); })
+    .then(function(x){
+      var res=x.res||{};
+      if(x.ok && res.success && res.employee){
+        cd040_applyQuickAdd(formId,res.employee,target,codeId,nameId,branchId,deptId,posId);
         cd040_toast('✅ تمت الإضافة والاختيار','#1b6b32');
-        // reset form
-        document.getElementById(codeId).value='';document.getElementById(nameId).value='';
-        document.getElementById(branchId).value='';document.getElementById(deptId).innerHTML='<option value="">— اختر —</option>';
-        document.getElementById(deptId).disabled=true;document.getElementById(posId).value='';
-      }else{cd040_toast('❌ '+(res.error||'فشلت الإضافة'),'#c62828');}
-    }).catch(function(err){cd040_toast('❌ خطأ في الاتصال','#c62828');});
+        return;
+      }
+      var msg=res.error||res.message||(x.status===409?'الرقم الوظيفي موجود مسبقاً':'فشلت الإضافة');
+      if(res.existing && res.existing.id){
+        cd040_qaInlineError(codeEl,'⚠️ '+msg,function(){
+          cd040_applyQuickAdd(formId,res.existing,target,codeId,nameId,branchId,deptId,posId);
+          cd040_toast('✅ تم اختيار الموظف الموجود','#1b6b32');
+        });
+      } else {
+        cd040_qaInlineError(codeEl,'⚠️ '+msg);
+      }
+      cd040_toast('❌ '+msg,'#c62828');
+    }).catch(function(err){ cd040_qaInlineError(codeEl,'⚠️ خطأ في الاتصال بالخادم'); cd040_toast('❌ خطأ في الاتصال','#c62828'); });
 }
 
 /* ===== template schema + criteria rendering ===== */
@@ -948,8 +987,9 @@ function cd040_calc(){
     });
     total += cSum*(cw/100);
   });
-  var score=any?Math.round(total*10)/10:0;
-  var sv=document.getElementById('liveScore');if(sv)sv.textContent=cd040_arabic(score.toFixed(1));
+  // DIR-UAT-FIXES-PHASE2/2.1: توحيد العرض إلى منزلتين عشريتين (99.75 لا 99.8).
+  var score=any?Math.round(total*100)/100:0;
+  var sv=document.getElementById('liveScore');if(sv)sv.textContent=cd040_arabic(score.toFixed(2));
   var gv=document.getElementById('liveGrade');if(gv)gv.textContent=cd040_grade_from_scale(score);
 }
 /* CD-043 v41: تقصّ فوري إلى [min,max] مع إعادة الكتابة داخل الحقل + تلميح خفيف */

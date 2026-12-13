@@ -20,6 +20,7 @@ function cd039_type_badge($type){
         'numeric'       => ['#1565c0','رقمي'],
         'grade'         => ['#c8943f','تقدير'],
         'textarea'      => ['#7b1fa2','نصي'],
+        'text'          => ['#7b1fa2','نصي'],
         'boolean'       => ['#c62828','نعم / لا'],
         'overall_grade' => ['#c8943f','تقدير عام'],
         'formula'       => ['#dc3545','صيغة'],
@@ -50,7 +51,7 @@ function cd039_render_section($section, $criterion_id, $savedAnswers, $gradingSc
     $mv    = isset($section['max_value']) ? (int)$section['max_value'] : 100;
     $mn    = isset($section['min_value']) ? (int)$section['min_value'] : 0;
     $weight= isset($section['section_weight']) ? (float)$section['section_weight'] : 0;
-    $allowNotes = !in_array($type, ['textarea','overall_grade'], true) && (int)($section['allow_notes'] ?? 1) === 1;
+    $allowNotes = !in_array($type, ['textarea','text','overall_grade'], true) && (int)($section['allow_notes'] ?? 1) === 1;
 
     $desc = !empty($section['section_description']) ? '<div class="cd039-fd">'.cd039_esc($section['section_description']).'</div>' : '';
     $out = '<div class="cd039-field" data-section-id="'.$sid.'" data-criterion-id="'.$criterion_id.'" data-type="'.cd039_esc($type).'">';
@@ -83,6 +84,8 @@ function cd039_render_section($section, $criterion_id, $savedAnswers, $gradingSc
             $out .= '<div class="cd039-bool"><button type="button" class="cd039-bopt '.$yesChk.'" data-val="1" onclick="cd039_bool(this)">✓ نعم</button><button type="button" class="cd039-bopt '.$noChk.'" data-val="0" onclick="cd039_bool(this)">✕ لا</button><input type="hidden" class="cd039-eval cd039-score" name="'.$name.'[score]" value="'.cd039_esc($raw === '' ? '' : $raw).'"></div>';
             break;
         case 'textarea':
+        case 'text':
+            // DIR-UAT-FIXES-PHASE2/2.2: text يبقى متسامحاً ويُعرض كـ textarea (توافق مع بيانات قديمة).
             $textOpts = is_string($section['evaluation_options'] ?? '') ? json_decode($section['evaluation_options'], true) : ($section['evaluation_options'] ?? []);
             $maxChars = (int)($textOpts['max_chars'] ?? 1000);
             $textReq  = !empty($textOpts['required']);
@@ -422,10 +425,11 @@ function cd039_calc(){
   });
   Object.keys(critScores).forEach(function(cid){
     var el=document.getElementById('crit-score-'+cid);
-    if(el) el.textContent=cd039_arabic_num((Math.round(critScores[cid]*10)/10).toFixed(1));
+    if(el) el.textContent=cd039_arabic_num((Math.round(critScores[cid]*100)/100).toFixed(2));
   });
-  var score=Math.round(total*10)/10;
-  var ts=document.getElementById('totalScore'); if(ts) ts.textContent=cd039_arabic_num(score.toFixed(1));
+  // DIR-UAT-FIXES-PHASE2/2.1: توحيد العرض إلى منزلتين عشريتين (99.75 لا 99.8).
+  var score=Math.round(total*100)/100;
+  var ts=document.getElementById('totalScore'); if(ts) ts.textContent=cd039_arabic_num(score.toFixed(2));
   var tg=document.getElementById('totalGrade'); if(tg) tg.textContent=cd039_grade_from_scale(score);
 }
 /* CD-043 v41: تقصّ فوري إلى [min,max] مع إعادة الكتابة داخل الحقل + تلميح خفيف */

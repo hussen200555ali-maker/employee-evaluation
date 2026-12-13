@@ -335,6 +335,10 @@ public function getTemplateWithStructure($id) {
             if (isset($c_data['sections']) && is_array($c_data['sections'])) {
                 foreach ($c_data['sections'] as $s_data) {
                     $type = $s_data['type'] ?? 'percentage';
+                    // DIR-UAT-FIXES-PHASE2/2.2: توحيد النوع النصي — أي 'text' قادم يُطبَّع ويُحفظ كـ 'textarea'.
+                    if ($type === 'text') {
+                        $type = 'textarea';
+                    }
                     // CD-023: للأقسام النصية والتقدير العام، نخزّن الخصائص الإضافية
                     // داخل evaluation_options (JSON) لأنها لا تملك أعمدة مخصصة.
                     $options = json_decode(urldecode($s_data['options'] ?? '[]'), true) ?: [];

@@ -104,8 +104,9 @@ document.addEventListener('DOMContentLoaded', function() {
 
         // CD-023: "التقدير العام" لا يُسمح بإضافته أكثر من مرة في القالب
                 const _modeNow = (document.getElementById('evaluation_mode') || {}).value || 'general';
-        if (_modeNow === 'descriptive' && !['text','textarea'].includes(sectionType)) {
-            alert('في النمط الوصفي يُسمح فقط بالأقسام النصية (نص/نص طويل).');
+        // DIR-UAT-FIXES-PHASE2/2.2: توحيد النوع النصي إلى textarea فقط (text لم يعد مدعوماً).
+        if (_modeNow === 'descriptive' && sectionType !== 'textarea') {
+            alert('في النمط الوصفي يُسمح فقط بالأقسام النصية (نص طويل/Textarea).');
             return;
         }
         if (sectionType === 'overall_grade') {
@@ -125,7 +126,7 @@ if (sectionType === 'overall_grade') {
 
         sectionCounter++;
         // CD-023: الأنواع غير المرجَّحة (لا وزن لها)
-        const nonWeighted = (sectionType === 'helper' || sectionType === 'textarea' || sectionType === 'text' || sectionType === 'overall_grade');
+        const nonWeighted = (sectionType === 'helper' || sectionType === 'textarea' || sectionType === 'overall_grade');
         const newSection = { 
             id: `s_${sectionCounter}`, 
             type: 'section', 

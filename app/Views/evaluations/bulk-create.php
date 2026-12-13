@@ -784,6 +784,33 @@ function cd041_updateCount(){
 }
 
 /* ===== quick-add forms ===== */
+/* DIR-UAT-FIXES-PHASE2/2.3: رسالة inline ثابتة بجانب الحقل + زر «استخدام الموظف الموجود». */
+function cd041_qaInlineError(anchor, msg, onUseExisting){
+    if(!anchor) return;
+    var host = anchor.closest('.cd041-fld') || anchor.parentElement;
+    if(!host) return;
+    var box = host.querySelector('.cd041-qa-inline-err');
+    if(!box){ box=document.createElement('div'); box.className='cd041-qa-inline-err'; host.appendChild(box); }
+    box.style.cssText='margin-top:6px;padding:6px 10px;background:#fef2f2;border:1px solid #fecaca;border-radius:6px;color:#991b1b;font-size:12px;font-weight:600;display:flex;align-items:center;gap:8px;flex-wrap:wrap;';
+    box.innerHTML='';
+    var span=document.createElement('span'); span.textContent=msg||''; box.appendChild(span);
+    if(typeof onUseExisting==='function'){
+        var btn=document.createElement('button'); btn.type='button'; btn.className='cd041-btn cd041-btn-ghost';
+        btn.style.cssText='padding:3px 8px;font-size:11px;'; btn.textContent='استخدام الموظف الموجود';
+        btn.onclick=onUseExisting; box.appendChild(btn);
+    }
+}
+function cd041_qaClearInline(anchor){
+    if(!anchor) return;
+    var host = anchor.closest('.cd041-fld') || anchor.parentElement;
+    var box = host && host.querySelector('.cd041-qa-inline-err');
+    if(box){ box.innerHTML=''; box.style.display='none'; }
+}
+function cd041_postQuickAdd(fd){
+    return fetch(CD041_APP_URL+'/api/employees/quick-add',{method:'POST',body:fd}).then(function(r){
+        return r.json().catch(function(){ return {}; }).then(function(res){ return {ok:r.ok, status:r.status, res:res||{}}; });
+    });
+}
 function cd041_toggleQa(id){
     var el=document.getElementById(id);
     el.classList.toggle('open');
@@ -800,15 +827,31 @@ function cd041_quickAddEmployee(){
     fd.append('department_id', document.getElementById('cd041-qa-emp-dept').value);
     fd.append('position_id', document.getElementById('cd041-qa-emp-pos').value);
     fd.append('_token', CD041_CSRF);
+    var codeEl=document.getElementById('cd041-qa-emp-code');
     if(!fd.get('full_name') && !fd.get('emp_code')){ cd041_toast('أدخل الاسم أو الرقم الوظيفي','err'); return; }
-    fetch(CD041_APP_URL+'/api/employees/quick-add',{method:'POST',body:fd}).then(function(r){return r.json();}).then(function(res){
-        if(res.success && res.employee){
+    cd041_qaClearInline(codeEl);
+    cd041_postQuickAdd(fd).then(function(x){
+        var res=x.res||{};
+        if(x.ok && res.success && res.employee){
             cd041_addEmployee(res.employee);
             document.getElementById('cd041-qa-emp').classList.remove('open');
             ['cd041-qa-emp-code','cd041-qa-emp-name'].forEach(function(i){document.getElementById(i).value='';});
+            cd041_qaClearInline(codeEl);
             cd041_toast('تمت إضافة الموظف بنجاح','ok');
-        } else { cd041_toast(res.error||res.message||'فشل الإضافة','err'); }
-    }).catch(function(){ cd041_toast('خطأ في الاتصال','err'); });
+            return;
+        }
+        var msg = res.error||res.message||(x.status===409?'الرقم الوظيفي موجود مسبقاً':'فشل الإضافة');
+        if(res.existing && res.existing.id){
+            cd041_qaInlineError(codeEl, '⚠️ '+msg, function(){
+                cd041_addEmployee(res.existing);
+                document.getElementById('cd041-qa-emp').classList.remove('open');
+                cd041_qaClearInline(codeEl);
+            });
+        } else {
+            cd041_qaInlineError(codeEl, '⚠️ '+msg);
+        }
+        cd041_toast(msg,'err');
+    }).catch(function(){ cd041_qaInlineError(codeEl,'⚠️ خطأ في الاتصال بالخادم'); cd041_toast('خطأ في الاتصال','err'); });
 }
 function cd041_quickAddEvaluator(){
     var fd=new FormData();
@@ -818,15 +861,32 @@ function cd041_quickAddEvaluator(){
     fd.append('department_id', document.getElementById('cd041-qa-eval-dept').value);
     fd.append('position_id', document.getElementById('cd041-qa-eval-pos').value);
     fd.append('_token', CD041_CSRF);
+    var codeEl=document.getElementById('cd041-qa-eval-code');
     if(!fd.get('full_name') && !fd.get('emp_code')){ cd041_toast('أدخل الاسم أو الرقم الوظيفي','err'); return; }
-    fetch(CD041_APP_URL+'/api/employees/quick-add',{method:'POST',body:fd}).then(function(r){return r.json();}).then(function(res){
-        if(res.success && res.employee){
+    cd041_qaClearInline(codeEl);
+    cd041_postQuickAdd(fd).then(function(x){
+        var res=x.res||{};
+        if(x.ok && res.success && res.employee){
             cd041_evaluator_emp=res.employee;
             document.getElementById('cd041-evaluator').value=res.employee.full_name;
             document.getElementById('cd041-qa-eval').classList.remove('open');
+            cd041_qaClearInline(codeEl);
             cd041_toast('تمت إضافة المقيم','ok');
-        } else { cd041_toast(res.error||res.message||'فشل الإضافة','err'); }
-    }).catch(function(){ cd041_toast('خطأ في الاتصال','err'); });
+            return;
+        }
+        var msg = res.error||res.message||(x.status===409?'الرقم الوظيفي موجود مسبقاً':'فشل الإضافة');
+        if(res.existing && res.existing.id){
+            cd041_qaInlineError(codeEl, '⚠️ '+msg, function(){
+                cd041_evaluator_emp=res.existing;
+                document.getElementById('cd041-evaluator').value=res.existing.full_name;
+                document.getElementById('cd041-qa-eval').classList.remove('open');
+                cd041_qaClearInline(codeEl);
+            });
+        } else {
+            cd041_qaInlineError(codeEl, '⚠️ '+msg);
+        }
+        cd041_toast(msg,'err');
+    }).catch(function(){ cd041_qaInlineError(codeEl,'⚠️ خطأ في الاتصال بالخادم'); cd041_toast('خطأ في الاتصال','err'); });
 }
 
 /* ===== matrix rendering ===== */
@@ -1090,7 +1150,8 @@ function cd041_calcScore(empId){
         if(wsum>0){ total += (sum/wsum)*cw; cwUsed+=cw; }
     });
     if(cwUsed<=0) return null;
-    return Math.round((total/cwUsed)*10)/10;
+    // DIR-UAT-FIXES-PHASE2/2.1: توحيد العرض إلى منزلتين عشريتين.
+    return Math.round((total/cwUsed)*100)/100;
 }
 function cd041_deriveGrade(score){
     if(score===null||score===undefined||isNaN(score)) return null;
@@ -1124,7 +1185,7 @@ function cd041_updateRow(empId){
     var mode=(cd041_template.evaluation_mode==='general')?'general':cd041_template.evaluation_mode;
     var score=cd041_calcScore(empId);
     var scoreEl=document.getElementById('cd041-score-'+empId);
-    if(scoreEl){ scoreEl.textContent = score===null?'-':score; scoreEl.className='cd041-score'+(score!==null&&score<60?' low':''); }
+    if(scoreEl){ scoreEl.textContent = score===null?'-':score.toFixed(2); scoreEl.className='cd041-score'+(score!==null&&score<60?' low':''); }
     if(mode!=='descriptive'){
         var gradeEl=document.getElementById('cd041-grade-'+empId);
         if(gradeEl){ var g=cd041_deriveGrade(score); gradeEl.textContent = g?g.label:'-'; }
@@ -1146,7 +1207,7 @@ function cd041_updateSummary(){
     });
     document.getElementById('cd041-sum-total').textContent=total;
     document.getElementById('cd041-sum-done').textContent=done;
-    document.getElementById('cd041-sum-avg').textContent = cnt>0 ? (Math.round((sum/cnt)*10)/10) : '-';
+    document.getElementById('cd041-sum-avg').textContent = cnt>0 ? (Math.round((sum/cnt)*100)/100).toFixed(2) : '-';
     var avg = cnt>0 ? (sum/cnt) : null;
     var g = cd041_deriveGrade(avg);
     document.getElementById('cd041-sum-grade').textContent = g ? g.label : '-';
@@ -1387,7 +1448,7 @@ function cd041_preview(){
                 });
             });
             var sc=cd041_calcScore(emp.id), g=cd041_deriveGrade(sc);
-            html+='<div class="cd041-pv-total">النتيجة: '+(sc===null?'—':cd041_esc(sc))+' · التقدير: '+cd041_esc(g?g.label:'—')+'</div>';
+            html+='<div class="cd041-pv-total">النتيجة: '+(sc===null?'—':cd041_esc(sc.toFixed(2)))+' · التقدير: '+cd041_esc(g?g.label:'—')+'</div>';
             if(ev.evaluator_notes) html+='<div class="cd041-pv-note">ملاحظة ورأي المقيم: '+cd041_esc(ev.evaluator_notes)+'</div>';
             html+='</div>';
         });
