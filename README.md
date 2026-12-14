@@ -75,26 +75,23 @@
 
 ---
 
-## 🚀 المتطلبات وخطوات التشغيل
+## 🚀 المتطلبات والتثبيت
 
-1. **المتطلبات**: [XAMPP](https://www.apachefriends.org/) (Apache + MySQL + PHP 8.2+) أو ما يعادلها.
-2. **الاستنساخ** إلى مجلد الويب:
+> 📦 **حزمة v1.0 (تثبيت دون إنترنت):** الكود + `vendor/` + ملفات SQL جاهزة.
+> اتبع **[دليل التثبيت الكامل INSTALL.md](INSTALL.md)** — وفيه مساران: معالج الويب `public/setup.php` أو استيراد SQL يدوي (`database/`).
+
+1. **المتطلبات**: PHP 8.2+ مع الإضافات المذكورة في [ENVIRONMENT.md](ENVIRONMENT.md)، وMySQL 8+/MariaDB 10.4+، وApache 2.4+ (مع `mod_rewrite`).
+2. **النسخ** إلى مجلد الويب:
    ```
    C:\xampp\htdocs\employee-evaluation
    ```
-3. **قاعدة البيانات**: أنشئ قاعدة بيانات باسم `employee_evaluation_mvc` بترميز `utf8mb4` واستورد ملف SQL المرفق.
-4. **ملف الإعدادات**: أنشئ `config/database.php` (غير مضمّن في المستودع حمايةً للبيانات):
-   ```php
-   define('DB_HOST', 'localhost');
-   define('DB_USER', 'root');
-   define('DB_PASS', '');
-   define('DB_NAME', 'employee_evaluation_mvc');
-   define('DB_CHARSET', 'utf8mb4');
+3. **التثبيت**: افتح معالج الويب
    ```
-5. **تثبيت الحزم**:
+   http://localhost/employee-evaluation/public/setup.php
    ```
-   composer install
-   ```
+   أو استورد `database/schema_only_v1.0.sql` ثم `seed_data_v1.0.sql` ثم (اختياري) `demo_data_v1.0.sql` — راجع [database/README.md](database/README.md).
+4. **الإعدادات**: المعالج يكتب `config/database.php` تلقائياً؛ للاستيراد اليدوي انسخه من `config/database.example.php`.
+5. **الاعتماديات**: `vendor/` مضمّنة — لا حاجة إلى `composer install` (Composer غير مطلوب للتشغيل).
 6. **التشغيل**: افتح
    ```
    http://localhost/employee-evaluation/login
