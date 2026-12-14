@@ -79,6 +79,14 @@ SET @role_hr    := (SELECT id FROM roles WHERE name = 'HR' ORDER BY id LIMIT 1);
 
 INSERT IGNORE INTO user_roles (user_id, role_id) VALUES (@admin_id, @role_admin), (@hr_id, @role_hr);
 
+-- 5b) Conventional 'sysadmin' demo account (anonymized) so data-dependent
+-- tests that reference this username can run on the demo dataset.
+INSERT INTO users (username, email, password_hash, employee_id, status, must_change_password, permissions_version)
+SELECT 'sysadmin', 'sysadmin_demo@example.test', @hash, @emp3, 'active', 1, 1
+WHERE NOT EXISTS (SELECT 1 FROM users WHERE username = 'sysadmin');
+SET @sys_id := (SELECT id FROM users WHERE username = 'sysadmin' ORDER BY id LIMIT 1);
+INSERT IGNORE INTO user_roles (user_id, role_id) VALUES (@sys_id, @role_admin);
+
 -- 6) Demo template + criteria + sections
 INSERT INTO form_templates (template_name, template_description, target_type, evaluation_mode, evaluation_frequency, is_active, created_by, updated_by, version, created_at, updated_at)
 SELECT 'قالب تقييم تجريبي (عام)', 'قالب بسيط للعرض التجريبي فقط', 'employee', 'general', 'yearly', 1, @admin_id, @admin_id, 1, NOW(), NOW()
