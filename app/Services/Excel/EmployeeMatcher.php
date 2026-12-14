@@ -3,34 +3,24 @@ declare(strict_types=1);
 
 namespace App\Services\Excel;
 
+use App\Services\EmployeeMatcher as CentralEmployeeMatcher;
+
 /**
  * CD-043 P3: مطابقة الموظف (§10) — 12 حالة + تطبيع الاسم.
- * يُستخدم من EvaluationExcelService (ولاحقاً من ExcelImportValidator).
+ *
+ * DIR-UAT-FIXES-ADDITIONAL/D: أصبح هذا الصنف غلافاً متوافقاً يفوّض التطبيع
+ * إلى المرجع المركزي {@see \App\Services\EmployeeMatcher} (6 أنواع تطبيع).
+ * أُبقي هنا للحفاظ على التوافق مع الاستدعاءات القائمة في الاستيراد.
  */
 final class EmployeeMatcher
 {
     /**
-     * تطبيع الاسم (§10.2 حالة 12): أ/إ/آ → ا، ة → ه، ى → ي، إزالة التشكيل والتطويل،
-     * وضغط المسافات الزائدة.
+     * تطبيع عربي كامل (الهمزات، التاء المربوطة، الألف المقصورة، التشكيل،
+     * المسافات، الترقيم) — للمقارنة فقط.
      */
     public static function normalizeName(string $name): string
     {
-        $name = trim($name);
-        if ($name === '') { return ''; }
-        // إزالة التشكيل (harakat) والتطويل (kashida)
-        $name = preg_replace('/[\x{064B}-\x{065F}\x{0670}]/u', '', $name);
-        $name = str_replace('ـ', '', $name);
-        // توحيد الهمزات والألف
-        $name = str_replace(['أ', 'إ', 'آ', 'ٱ'], 'ا', $name);
-        // ة → ه، ى → ي
-        $name = str_replace('ة', 'ه', $name);
-        $name = str_replace('ى', 'ي', $name);
-        // واو همزة
-        $name = str_replace('ؤ', 'و', $name);
-        $name = str_replace('ئ', 'ي', $name);
-        // ضغط المسافات
-        $name = preg_replace('/\s+/u', ' ', $name);
-        return trim($name);
+        return CentralEmployeeMatcher::normalizeName($name);
     }
 
     /**
@@ -38,7 +28,7 @@ final class EmployeeMatcher
      */
     public static function normalizeKey(string $name): string
     {
-        return mb_strtolower(self::normalizeName($name), 'UTF-8');
+        return CentralEmployeeMatcher::normalizeKey($name);
     }
 
     /**
@@ -46,7 +36,6 @@ final class EmployeeMatcher
      */
     public static function namesEqual(string $a, string $b): bool
     {
-        if (trim($a) === '' || trim($b) === '') { return false; }
-        return self::normalizeKey($a) === self::normalizeKey($b);
+        return CentralEmployeeMatcher::namesEqual($a, $b);
     }
 }

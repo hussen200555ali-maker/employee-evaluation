@@ -33,6 +33,68 @@ foreach ($templates as $tpl) {
 }
 $availableTypes = array_values(array_intersect($typeOrder, array_keys($templatesByType)));
 $hasActiveTemplates = count($templates) > 0 && count($availableTypes) > 0;
+
+/*
+ * DIR-UAT-FIXES-ADDITIONAL/C+D: زر «?» + Popover توضيحي لأخطاء الاستيراد.
+ * يُعرض فقط للأخطاء التي تحمل تفاصيل (تعارض فرع/قسم، أو اسم مكرر).
+ */
+$qaEsc = static fn($value): string => htmlspecialchars((string)$value, ENT_QUOTES, 'UTF-8');
+$qaImportPopover = static function (array $item) use ($qaEsc): string {
+    $details = $item['details'] ?? null;
+    if (!is_array($details)) {
+        return '';
+    }
+    $code = (string)($item['code'] ?? '');
+    $empName = (string)($details['employee_name'] ?? '');
+    $empCode = trim((string)($details['emp_code'] ?? ''));
+    $empLabel = $empName . ' (' . ($empCode !== '' ? $empCode : 'بدون') . ')';
+    $employeeId = (int)($details['employee_id'] ?? 0);
+    $editUrl = APP_URL . '/employees/' . $employeeId . '/edit';
+
+    if ($code === 'NAME_DUPLICATE_DB') {
+        $title = '⚠️ اسم مكرر في نفس الفرع والقسم';
+        $body = '<div class="qa-popover__meta">'
+            . '<p><span class="qa-popover__k">الاسم المدخل:</span> ' . $qaEsc($details['file_value'] ?? '') . '</p>'
+            . '<p><span class="qa-popover__k">الموظف الموجود:</span> ' . $qaEsc($empLabel) . '</p>'
+            . '<p><span class="qa-popover__k">الفرع:</span> ' . $qaEsc($details['db_branch'] ?? '') . '</p>'
+            . '<p><span class="qa-popover__k">القسم:</span> ' . $qaEsc($details['db_department'] ?? '') . '</p>'
+            . '</div>'
+            . '<p><span class="qa-popover__k">للتمييز بينهما، اختر أحد الحلول:</span></p>'
+            . '<ol>'
+            . '<li><strong>أضف الرقم الوظيفي</strong> إذا كان متوفراً.</li>'
+            . '<li><strong>أدخل الاسم الكامل</strong> (مثلاً: «أحمد سالم الحربي» بدلاً من «أحمد الحربي») لتمييزه.</li>'
+            . '<li><strong>استخدم الموظف الموجود</strong> إذا كان هو المقصود.</li>'
+            . '</ol>'
+            . '<p class="qa-popover__note">المقارنة تتجاهل فروق الهمزات (أ/إ/آ/ا)، والتاء المربوطة (ة/ه)، والألف المقصورة (ى/ي)، والتشكيل، والمسافات الزائدة، وعلامات الترقيم.</p>';
+    } else {
+        $title = '⚠️ تعارض في الفرع/القسم';
+        $body = '<div class="qa-popover__meta">'
+            . '<p><span class="qa-popover__k">الموظف:</span> ' . $qaEsc($empLabel) . '</p>'
+            . '<p><span class="qa-popover__k">الفرع في الملف:</span> ' . $qaEsc($details['file_branch'] ?? '—') . '</p>'
+            . '<p><span class="qa-popover__k">الفرع المسجل في النظام:</span> ' . $qaEsc(($details['db_branch'] ?? '') !== '' ? $details['db_branch'] : 'غير محدد') . '</p>'
+            . '<p><span class="qa-popover__k">القسم في الملف:</span> ' . $qaEsc($details['file_department'] ?? '—') . '</p>'
+            . '<p><span class="qa-popover__k">القسم المسجل في النظام:</span> ' . $qaEsc(($details['db_department'] ?? '') !== '' ? $details['db_department'] : 'غير محدد') . '</p>'
+            . '</div>'
+            . '<p><span class="qa-popover__k">السبب:</span> تم نقل الموظف إلى فرع/قسم آخر في النظام، لكن الملف يحتوي على بياناته القديمة.</p>'
+            . '<p><span class="qa-popover__k">لإتمام الاستيراد، اختر أحد الحلول:</span></p>'
+            . '<ol>'
+            . '<li><strong>إذا كان النقل قد تم فعلاً:</strong> افتح صفحة الموظف من الواجهة، حدّث الفرع/القسم، ثم أعد رفع الملف.</li>'
+            . '<li><strong>إذا لم يتم النقل بعد:</strong> صحح الفرع/القسم في ملف Excel ليطابق المسجل في النظام، ثم أعد الرفع.</li>'
+            . '<li><strong>إذا لم يكن التقييم مطلوباً:</strong> احذف الصف وأعد الرفع.</li>'
+            . '</ol>'
+            . '<p class="qa-popover__note">لا يمكن إتمام الاستيراد مع وجود هذا التعارض لضمان سلامة البيانات.</p>';
+    }
+
+    $link = $employeeId > 0
+        ? '<a class="qa-popover__link" href="' . $qaEsc($editUrl) . '">فتح صفحة الموظف</a>'
+        : '';
+
+    return '<button type="button" class="qa-help" data-qa-popover aria-expanded="false" aria-label="شرح كامل">?</button>'
+        . '<template class="qa-popover-template">'
+        . '<div class="qa-popover__title">' . $qaEsc($title) . '</div>'
+        . '<div class="qa-popover__body">' . $body . $link . '</div>'
+        . '</template>';
+};
 ?>
 <link rel="stylesheet" href="<?= APP_URL ?>/public/css/excel-flow.css?v=1.1">
 
@@ -218,7 +280,23 @@ $hasActiveTemplates = count($templates) > 0 && count($availableTypes) > 0;
                   </td>
                   <td>
                     <?php if ($err): ?>
-                      <ul class="xf-errors"><?php foreach ($row['errors'] as $e): ?><li><?= htmlspecialchars($e) ?></li><?php endforeach; ?></ul>
+                      <?php
+                        $errorItems = $row['error_items'] ?? null;
+                        if (!is_array($errorItems) || $errorItems === []) {
+                            $errorItems = array_map(
+                                static fn($m) => ['code' => '', 'message' => (string)$m],
+                                (array)($row['errors'] ?? [])
+                            );
+                        }
+                      ?>
+                      <ul class="xf-errors">
+                        <?php foreach ($errorItems as $errorItem): ?>
+                          <li>
+                            <span><?= htmlspecialchars((string)($errorItem['message'] ?? '')) ?></span>
+                            <?= $qaImportPopover((array)$errorItem) ?>
+                          </li>
+                        <?php endforeach; ?>
+                      </ul>
                     <?php else: ?>
                       <span class="xf-badge xf-badge--ok"><i class="fas fa-check"></i> جاهز للاستيراد</span>
                     <?php endif; ?>
@@ -496,5 +574,7 @@ var CD042_TYPE_ORDER = <?= json_encode($typeOrder) ?>;
   }
 })();
 </script>
+
+<script src="<?= APP_URL ?>/public/js/qa-popover.js"></script>
 
 <?php require_once APP_ROOT . '/app/Views/layouts/footer.php'; ?>

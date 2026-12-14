@@ -205,8 +205,8 @@ foreach ($templatesWithEvals as $t) {
 .count-pill{display:inline-flex;align-items:center;gap:5px;background:rgba(59,130,246,.08);color:#3b82f6;border-radius:20px;padding:5px 14px;font-size:14px;font-weight:800;}
 .score-ring-xs{width:44px;height:44px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;position:relative;background:conic-gradient(var(--ring-color,var(--brand)) calc(var(--score)*3.6deg),#eef2f7 0deg);box-shadow:0 2px 8px rgba(13,94,82,.1);transition:transform .3s;}
 .score-ring-xs:hover{transform:scale(1.1);}
-.score-ring-xs::before{content:'';position:absolute;width:33px;height:33px;background:#fff;border-radius:50%;box-shadow:inset 0 1px 3px rgba(0,0,0,.04);}
-.score-ring-xs span{position:relative;font-weight:900;font-size:12px;letter-spacing:-.3px;}
+.score-ring-xs::before{content:'';position:absolute;width:34px;height:34px;background:#fff;border-radius:50%;box-shadow:inset 0 1px 3px rgba(0,0,0,.04);}
+.score-ring-xs span{position:relative;font-weight:900;font-size:10px;letter-spacing:-.5px;font-variant-numeric:tabular-nums;white-space:nowrap;}
 .na-badge-xs{display:inline-flex;align-items:center;gap:4px;color:#94a3b8;font-size:12px;font-weight:600;}
 .na-badge-xs i{font-size:13px;color:#cbd5e1;}
 .btn-view-sm{display:inline-flex;align-items:center;gap:5px;padding:8px 16px;border-radius:8px;font-size:13px;font-weight:700;text-decoration:none;background:var(--brand);color:#fff;border:2px solid var(--brand);transition:all .25s cubic-bezier(.4,0,.2,1);white-space:nowrap;}
@@ -429,7 +429,9 @@ foreach ($templatesWithEvals as $t) {
                 <tbody>
                     <?php foreach ($employees as $employee):
                         $hasScore = isset($employee->average_score) && $employee->evaluations_count > 0;
-                        $score = $hasScore ? round((float)$employee->average_score, 1) : null;
+                        // DIR-UAT-FIXES-ADDITIONAL/A: منزلتان عشريتان (99.75 لا 99.8).
+                        $score = $hasScore ? round((float)$employee->average_score, 2) : null;
+                        $scoreText = $score !== null ? rtrim(rtrim(number_format($score, 2, '.', ''), '0'), '.') : '';
                         $ringColor = $score !== null ? ($score >= 80 ? 'var(--brand)' : ($score >= 50 ? 'var(--gold)' : '#ef4444')) : '#cbd5e1';
                         $lastDate = !empty($employee->last_evaluation_date) ? date('Y-m-d', strtotime($employee->last_evaluation_date)) : '—';
                     ?>
@@ -456,7 +458,7 @@ foreach ($templatesWithEvals as $t) {
                         <td>
                             <?php if ($hasScore): ?>
                                 <div class="score-ring-xs" style="--score:<?php echo $score; ?>;--ring-color:<?php echo $ringColor; ?>">
-                                    <span style="color:<?php echo $ringColor; ?>"><?php echo $score; ?>%</span>
+                                    <span style="color:<?php echo $ringColor; ?>"><?php echo $scoreText; ?>%</span>
                                 </div>
                             <?php else: ?>
                                 <span class="na-badge-xs"><i class="fas fa-hourglass-half"></i> لا توجد بيانات</span>

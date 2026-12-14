@@ -9,6 +9,7 @@ use App\Models\Employee;
 use App\Models\Evaluation;
 use App\Models\Template;
 use App\Services\AveragesEngine;
+use App\Services\EmployeeMatcher;
 use App\Services\EvaluatorResolver;
 
 /**
@@ -208,6 +209,37 @@ final class BulkEvaluationController extends Controller
                 }
                 $this->json($payload, 409);
                 return;
+            }
+        }
+
+        // DIR-UAT-FIXES-ADDITIONAL/D: عند غياب الرقم الوظيفي، امنع تكرار
+        // الاسم + الفرع + القسم بعد التطبيع العربي الكامل (6 أنواع).
+        // المقارنة تتم في PHP على الأسماء المطبّعة (وليس في SQL) لضمان تطابق
+        // الهمزات/التاء المربوطة/الألف المقصورة/التشكيل/المسافات/الترقيم.
+        if ($empCode === '') {
+            $db->query(
+                'SELECT e.id, e.emp_code, e.full_name,
+                        d.name AS department_name, b.name AS branch_name, p.title AS position_title
+                   FROM employees e
+                   LEFT JOIN departments d ON d.id = e.department_id
+                   LEFT JOIN branches b ON b.id = e.branch_id
+                   LEFT JOIN positions p ON p.id = e.position_id
+                  WHERE e.branch_id <=> :branch
+                    AND e.department_id <=> :dept'
+            );
+            $db->bind(':branch', $branchId > 0 ? $branchId : null);
+            $db->bind(':dept', $deptId > 0 ? $deptId : null);
+            $candidates = $db->fetchAll();
+
+            foreach ($candidates as $candidate) {
+                if (EmployeeMatcher::namesEqual($fullName, (string)$candidate->full_name)) {
+                    $this->json([
+                        'error'    => 'يوجد موظف بنفس الاسم في نفس الفرع والقسم',
+                        'code'     => 'NAME_DUPLICATE',
+                        'existing' => $candidate,
+                    ], 400);
+                    return;
+                }
             }
         }
 

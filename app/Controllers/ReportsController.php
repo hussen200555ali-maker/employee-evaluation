@@ -452,8 +452,7 @@ final class ReportsController extends Controller
                        ON ev.evaluated_employee_id = emp.id
                       AND ev.status IN ('approved', 'completed')
                 LEFT JOIN form_templates t ON t.id = ev.template_id
-                WHERE emp.is_active = 1
-                  AND emp.emp_code IS NOT NULL AND emp.emp_code <> ''";
+                WHERE emp.is_active = 1";
         $params = [];
 
         // Mandatory server-side scope (cannot be widened by GET parameters).

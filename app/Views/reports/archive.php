@@ -147,7 +147,8 @@ $formatScore = static function (?float $score): string {
     if ($score === null) {
         return '—';
     }
-    $text = rtrim(rtrim(number_format($score, 1, '.', ''), '0'), '.');
+    // DIR-UAT-FIXES-ADDITIONAL/A: منزلتان عشريتان (99.75 لا 99.8) مع إزالة الأصفار الزائدة للحفاظ على التنسيق.
+    $text = rtrim(rtrim(number_format($score, 2, '.', ''), '0'), '.');
     return ($text === '' ? '0' : $text) . '%';
 };
 
@@ -418,7 +419,7 @@ $hiddenFilterInputs = static function () use ($current, $e): string {
 .type-badge--skill { background: rgba(32, 111, 74, 0.1); color: #206f4a; border-color: rgba(32, 111, 74, 0.16); }
 
 .score-line { display: flex; align-items: center; gap: 7px; }
-.score-value { font-size: 10px; font-weight: 800; color: var(--ar-green); unicode-bidi: isolate; }
+.score-value { font-size: 10px; font-weight: 800; color: var(--ar-green); unicode-bidi: isolate; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .score-track { flex: 1; min-width: 46px; max-width: 86px; height: 5px; border-radius: 4px; background: #ece9e1; overflow: hidden; }
 .score-fill { display: block; height: 100%; border-radius: 4px; }
 .score-fill.is-high { background: #0d5e52; }

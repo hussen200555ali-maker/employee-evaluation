@@ -785,7 +785,7 @@ function cd041_updateCount(){
 
 /* ===== quick-add forms ===== */
 /* DIR-UAT-FIXES-PHASE2/2.3: رسالة inline ثابتة بجانب الحقل + زر «استخدام الموظف الموجود». */
-function cd041_qaInlineError(anchor, msg, onUseExisting){
+function cd041_qaInlineError(anchor, msg, onUseExisting, popoverHtml){
     if(!anchor) return;
     var host = anchor.closest('.cd041-fld') || anchor.parentElement;
     if(!host) return;
@@ -794,6 +794,13 @@ function cd041_qaInlineError(anchor, msg, onUseExisting){
     box.style.cssText='margin-top:6px;padding:6px 10px;background:#fef2f2;border:1px solid #fecaca;border-radius:6px;color:#991b1b;font-size:12px;font-weight:600;display:flex;align-items:center;gap:8px;flex-wrap:wrap;';
     box.innerHTML='';
     var span=document.createElement('span'); span.textContent=msg||''; box.appendChild(span);
+    if(popoverHtml){
+        var help=document.createElement('button'); help.type='button'; help.className='qa-help';
+        help.setAttribute('data-qa-popover',''); help.setAttribute('aria-expanded','false');
+        help.setAttribute('aria-label','شرح كامل'); help.textContent='?'; box.appendChild(help);
+        var tpl=document.createElement('template'); tpl.className='qa-popover-template'; tpl.innerHTML=popoverHtml;
+        box.appendChild(tpl);
+    }
     if(typeof onUseExisting==='function'){
         var btn=document.createElement('button'); btn.type='button'; btn.className='cd041-btn cd041-btn-ghost';
         btn.style.cssText='padding:3px 8px;font-size:11px;'; btn.textContent='استخدام الموظف الموجود';
@@ -841,14 +848,19 @@ function cd041_quickAddEmployee(){
             return;
         }
         var msg = res.error||res.message||(x.status===409?'الرقم الوظيفي موجود مسبقاً':'فشل الإضافة');
+        var inlineMsg = msg.indexOf('⚠️') === 0 ? msg : ('⚠️ ' + msg);
+        var popoverHtml = '';
+        if(res.code === 'NAME_DUPLICATE' && res.existing && window.QaPopover){
+            popoverHtml = window.QaPopover.duplicateHtml({name: fd.get('full_name'), existing: res.existing});
+        }
         if(res.existing && res.existing.id){
-            cd041_qaInlineError(codeEl, '⚠️ '+msg, function(){
+            cd041_qaInlineError(codeEl, inlineMsg, function(){
                 cd041_addEmployee(res.existing);
                 document.getElementById('cd041-qa-emp').classList.remove('open');
                 cd041_qaClearInline(codeEl);
-            });
+            }, popoverHtml);
         } else {
-            cd041_qaInlineError(codeEl, '⚠️ '+msg);
+            cd041_qaInlineError(codeEl, inlineMsg, null, popoverHtml);
         }
         cd041_toast(msg,'err');
     }).catch(function(){ cd041_qaInlineError(codeEl,'⚠️ خطأ في الاتصال بالخادم'); cd041_toast('خطأ في الاتصال','err'); });
@@ -1746,5 +1758,7 @@ window.addEventListener('beforeunload', function(e){
 document.addEventListener('keydown', function(e){ if(e.key==='Enter' && cd041_saving){ e.preventDefault(); } });
 console.log('[CD-042] bulk-create ready');
 </script>
+
+<script src="<?= APP_URL ?>/public/js/qa-popover.js"></script>
 
 <?php require_once APP_ROOT . '/app/Views/layouts/footer.php'; ?>

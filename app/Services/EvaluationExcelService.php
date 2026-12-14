@@ -2,6 +2,7 @@
 declare(strict_types=1);
 namespace App\Services;
 use App\Core\Database;
+use App\Services\Excel\EmployeeMatcher;
 use App\Services\Excel\ExcelTemplateBuilder;
 use PDO;
 use PhpOffice\PhpSpreadsheet\Cell\DataValidation;
@@ -229,7 +230,12 @@ final class EvaluationExcelService
                     if(!$already) $errors[]=['code'=>'EMP_CODE_DUPLICATE','message'=>'رمز الموظف مكرر داخل الملف (سبق في الصف '.$prevRow.').','column'=>'A'];
                 } elseif ($empCode !== '') { $seenEmpCodes[$empCode]=$excelRowNumber; }
                 if ($empCode===''){
-                    $nameKey = mb_strtolower(trim($fullName));
+                    // DIR-UAT-FIXES-ADDITIONAL/D: مفتاح تكرار داخل الملف = الاسم المطبّع + الفرع + القسم.
+                    $nameKey = EmployeeMatcher::normalizeKey($fullName);
+                    if ($nameKey !== '') {
+                        $nameKey .= '|' . EmployeeMatcher::normalizeKey($branchName)
+                                  . '|' . EmployeeMatcher::normalizeKey($departmentName);
+                    }
                     if($nameKey!=='' && isset($seenNames[$nameKey])){
                         $prevRow=$seenNames[$nameKey];
                         $already=false; foreach($errors as $e) if($e['code']==='NAME_DUPLICATE') {$already=true;break;}
@@ -241,7 +247,7 @@ final class EvaluationExcelService
                 $rowInsert->execute(['batch_id'=>$batchId,'source_row'=>$excelRowNumber,'payload'=>json_encode($payload, JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR),'valid'=>$isValid?1:0,'status'=>$isValid?'valid':'invalid']);
                 $importRowId=(int)$pdo->lastInsertId();
                 foreach($errors as $error){ $errorInsert->execute(['batch_id'=>$batchId,'row_id'=>$importRowId,'source_row'=>$excelRowNumber,'code'=>$error['code'],'message'=>$error['message']]); }
-                $previewRows[]=['row'=>$excelRowNumber,'payload'=>$payload,'section_values'=>$sectionValues,'notes'=>$notes,'columns_with_errors'=>$colsWithErrors,'errors'=>array_column($errors,'message'),'is_new_employee'=>!empty($payload['_is_new_employee'])];
+                $previewRows[]=['row'=>$excelRowNumber,'payload'=>$payload,'section_values'=>$sectionValues,'notes'=>$notes,'columns_with_errors'=>$colsWithErrors,'errors'=>array_column($errors,'message'),'error_items'=>$errors,'is_new_employee'=>!empty($payload['_is_new_employee'])];
                 $isValid?$validCount++:$invalidCount++;
                 $excelRowNumber++;
             }
@@ -766,9 +772,39 @@ final class EvaluationExcelService
             if($nickname!==''&&preg_match('/^[=+@-]/',ltrim($nickname))){ $errors[]=['code'=>'FORMULA','message'=>'الصفة لا يمكن أن تبدأ بصيغة Excel.','column'=>'C']; }
             if($nickname!==''&&mb_strlen($nickname)>255){ $errors[]=['code'=>'NICKNAME_TOO_LONG','message'=>'الصفة طويلة جداً (255 حرف كحد أقصى).','column'=>'C']; }
             $existingEmployee=null;
-            if($empCode!==''){ $existingEmployee=$this->findEmployeeByCode($empCode); }
-            elseif($fullName!==''){ $existingEmployee=$this->findEmployeeByName($fullName,$branchName,$departmentName); }
-            if($existingEmployee===false||$existingEmployee===null){
+            $normalizedDuplicate=null;
+            if($empCode!==''){
+                $existingEmployee=$this->findEmployeeByCode($empCode);
+            } elseif($fullName!==''){
+                // DIR-UAT-FIXES-ADDITIONAL/D: قبل اعتبار الصف «موظفاً جديداً»،
+                // ابحث عن تطابق مطبّع (اسم + فرع + قسم). الاسم الحرفي المطابق
+                // تماماً يُعد إعادة استخدام طبيعية؛ أما اختلاف الحروف فقط فيُرفض.
+                $normalizedDuplicate=$this->findNormalizedDuplicateInScope($fullName,$branchName,$departmentName);
+                if($normalizedDuplicate===false){
+                    $existingEmployee=$this->findEmployeeByName($fullName,$branchName,$departmentName);
+                }
+            }
+            if($normalizedDuplicate!==false && $normalizedDuplicate!==null){
+                // منع إنشاء موظف مكرر: ارفض الصف واطلب الرقم الوظيفي أو اسماً مميزاً.
+                $payload['_is_new_employee']=false;
+                $errors[]=[
+                    'code'=>'NAME_DUPLICATE_DB',
+                    'message'=>'⚠️ يوجد موظف بنفس الاسم في نفس الفرع والقسم.',
+                    'column'=>'B',
+                    'details'=>[
+                        'employee_id'=>(int)($normalizedDuplicate['id']??0),
+                        'employee_name'=>(string)($normalizedDuplicate['full_name']??''),
+                        'emp_code'=>(string)($normalizedDuplicate['emp_code']??''),
+                        'field'=>'name',
+                        'file_value'=>$fullName,
+                        'db_value'=>(string)($normalizedDuplicate['full_name']??''),
+                        'file_branch'=>$branchName,
+                        'db_branch'=>(string)($normalizedDuplicate['branch_name']??''),
+                        'file_department'=>$departmentName,
+                        'db_department'=>(string)($normalizedDuplicate['department_name']??''),
+                    ],
+                ];
+            } elseif($existingEmployee===false||$existingEmployee===null){
                 $payload['_is_new_employee'] = true;
                 if($branchName!==''&&!isset($branchMap[$branchName])){ $errors[]=['code'=>'BRANCH_NOT_FOUND','message'=>'الفرع '.$branchName.' غير موجود في النظام.','column'=>'D']; }
                 if($departmentName!==''){
@@ -783,8 +819,48 @@ final class EvaluationExcelService
                     if(count($candidates)>1){ $errors[]=['code'=>'NAME_AMBIGUOUS','message'=>'الاسم '.$fullName.' موجود لأكثر من موظف. يرجى إدخال الرقم الوظيفي.','column'=>'B']; }
                 }
             } else {
-                if($branchName!==''&&$branchName!==($existingEmployee['branch_name']??'')){ $errors[]=['code'=>'BRANCH_MISMATCH','message'=>'الفرع لا يطابق بيانات الموظف المحفوظة ('.($existingEmployee['branch_name']??'غير محدد').').','column'=>'D']; }
-                if($departmentName!==''&&$departmentName!==($existingEmployee['department_name']??'')){ $errors[]=['code'=>'DEPARTMENT_MISMATCH','message'=>'القسم لا يطابق بيانات الموظف المحفوظة ('.($existingEmployee['department_name']??'غير محدد').').','column'=>'E']; }
+                // DIR-UAT-FIXES-ADDITIONAL/C: منطق التحقق لم يتغير (يبقى يرفض)،
+                // ونُثري الخطأ ببيانات الموظف والفرع/القسم لعرض Popover توضيحي.
+                $dbBranch=(string)($existingEmployee['branch_name']??'');
+                $dbDept=(string)($existingEmployee['department_name']??'');
+                if($branchName!==''&&$branchName!==$dbBranch){
+                    $errors[]=[
+                        'code'=>'BRANCH_MISMATCH',
+                        'message'=>'⚠️ الفرع لا يطابق بيانات الموظف المحفوظة ('.($dbBranch!==''?$dbBranch:'غير محدد').')، لذا تأكد منه أو عدّه من الواجهة.',
+                        'column'=>'D',
+                        'details'=>[
+                            'employee_id'=>(int)($existingEmployee['id']??0),
+                            'employee_name'=>(string)($existingEmployee['full_name']??''),
+                            'emp_code'=>(string)($existingEmployee['emp_code']??''),
+                            'field'=>'branch',
+                            'file_value'=>$branchName,
+                            'db_value'=>$dbBranch,
+                            'file_branch'=>$branchName,
+                            'db_branch'=>$dbBranch,
+                            'file_department'=>$departmentName,
+                            'db_department'=>$dbDept,
+                        ],
+                    ];
+                }
+                if($departmentName!==''&&$departmentName!==$dbDept){
+                    $errors[]=[
+                        'code'=>'DEPARTMENT_MISMATCH',
+                        'message'=>'⚠️ القسم لا يطابق بيانات الموظف المحفوظة ('.($dbDept!==''?$dbDept:'غير محدد').')، لذا تأكد منه أو عدّه من الواجهة.',
+                        'column'=>'E',
+                        'details'=>[
+                            'employee_id'=>(int)($existingEmployee['id']??0),
+                            'employee_name'=>(string)($existingEmployee['full_name']??''),
+                            'emp_code'=>(string)($existingEmployee['emp_code']??''),
+                            'field'=>'department',
+                            'file_value'=>$departmentName,
+                            'db_value'=>$dbDept,
+                            'file_branch'=>$branchName,
+                            'db_branch'=>$dbBranch,
+                            'file_department'=>$departmentName,
+                            'db_department'=>$dbDept,
+                        ],
+                    ];
+                }
             }
         }
         if($dateRaw===''){ $errors[]=['code'=>'DATE_REQUIRED','message'=>'تاريخ التقييم مطلوب.','column'=>$this->colLetter(6+count($sections)+1)]; }
@@ -1266,7 +1342,39 @@ final class EvaluationExcelService
         if($departmentName!==''){ $sql.=' AND (d.name=:dept OR d.name IS NULL)'; $params['dept']=$departmentName; }
         $q=$pdo->prepare($sql); $q->execute($params);
         foreach($q->fetchAll(PDO::FETCH_ASSOC) as $row){
-            if(\App\Services\Excel\EmployeeMatcher::namesEqual($fullName, (string)($row['full_name']??''))){
+            if(EmployeeMatcher::namesEqual($fullName, (string)($row['full_name']??''))){
+                return $row;
+            }
+        }
+        return false;
+    }
+    /**
+     * DIR-UAT-FIXES-ADDITIONAL/D: تطابق مطبّع (اسم + فرع + قسم) مع اختلاف حرفي.
+     *
+     * - يُعيد false إذا كان الاسم الحرفي مطابقاً تماماً (إعادة استخدام طبيعية).
+     * - يُعيد صف الموظف إذا تساوى الاسم بعد التطبيع العربي لكن اختلف حرفياً
+     *   (همزات/تاء مربوطة/ألف مقصورة/تشكيل/مسافات/ترقيم) — لمنع إنشاء مكرر.
+     * - يُعيد false إذا غاب الفرع أو القسم (لا يمكن إثبات «نفس الفرع/القسم»).
+     */
+    private function findNormalizedDuplicateInScope(string $fullName, string $branchName, string $departmentName): array|false
+    {
+        if ($fullName === '' || $branchName === '' || $departmentName === '') {
+            return false;
+        }
+        $q = $this->database->getPdo()->prepare(
+            'SELECT e.id, e.emp_code, e.full_name, b.name AS branch_name, d.name AS department_name
+               FROM employees e
+               LEFT JOIN branches b ON b.id = e.branch_id
+               LEFT JOIN departments d ON d.id = e.department_id
+              WHERE b.name = :branch AND d.name = :dept'
+        );
+        $q->execute(['branch' => $branchName, 'dept' => $departmentName]);
+        foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $rowName = trim((string)($row['full_name'] ?? ''));
+            if ($rowName === '' || $rowName === $fullName) {
+                continue;
+            }
+            if (EmployeeMatcher::namesEqual($fullName, $rowName)) {
                 return $row;
             }
         }
