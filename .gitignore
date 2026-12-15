@@ -1,4 +1,4 @@
-# --- CD-006 قرار Git: استثناءات المستشار + الإضافات المعتمدة ---
+﻿# --- CD-006 ┘é╪▒╪د╪▒ Git: ╪د╪│╪ز╪س┘╪د╪ة╪د╪ز ╪د┘┘à╪│╪ز╪┤╪د╪▒ + ╪د┘╪ح╪╢╪د┘╪د╪ز ╪د┘┘à╪╣╪ز┘à╪»╪ر ---
 /vendor/
 /storage/backups/
 /storage/logs/
@@ -14,12 +14,12 @@
 /backups/*
 !/backups/.htaccess
 
-# SQL: الجذر فقط يُهمَل — الترحيلات تبقى متعقَّبة
+# SQL: ╪د┘╪ش╪░╪▒ ┘┘é╪╖ ┘è┘┘ç┘à┘┘ ظ¤ ╪د┘╪ز╪▒╪ص┘è┘╪د╪ز ╪ز╪ذ┘é┘ë ┘à╪ز╪╣┘é┘┘ّ╪ذ╪ر
 /*.sql
 /*.sql.gz
 !database/migrations/*.sql
 
-# ملفات مؤقتة/تطوير متناثرة في الجذر
+# ┘à┘┘╪د╪ز ┘à╪ج┘é╪ز╪ر/╪ز╪╖┘ê┘è╪▒ ┘à╪ز┘╪د╪س╪▒╪ر ┘┘è ╪د┘╪ش╪░╪▒
 /*.zip
 /*.txt
 !/README.txt
@@ -27,7 +27,7 @@
 /*.php
 *.pdf
 
-# IDE / نظام التشغيل
+# IDE / ┘╪╕╪د┘à ╪د┘╪ز╪┤╪║┘è┘
 Thumbs.db
 Desktop.ini
 /CD-001_delivery/
@@ -37,13 +37,13 @@ Desktop.ini
 # CD-042: temp Excel test files
 tests/tmp-excel/
 
-# --- CD-043: Git rescue — sensitive/large generated artifacts ---
-# نسخ قاعدة البيانات والنسخ الاحتياطية
+# --- CD-043: Git rescue ظ¤ sensitive/large generated artifacts ---
+# ┘╪│╪« ┘é╪د╪╣╪»╪ر ╪د┘╪ذ┘è╪د┘╪د╪ز ┘ê╪د┘┘╪│╪« ╪د┘╪د╪ص╪ز┘è╪د╪╖┘è╪ر
 docs/CD-043/backups/**/*.sql
 docs/CD-043/backups/**/db/*
 docs/CD-043/exports/*.xlsx
 
-# ملفات الجلسات المؤقتة
+# ┘à┘┘╪د╪ز ╪د┘╪ش┘╪│╪د╪ز ╪د┘┘à╪ج┘é╪ز╪ر
 *_session.php
 settings.php.repaired
 
@@ -56,4 +56,6 @@ docs/CD-043/backups/2026-11-24_excel_preview_dup/*
 docs/CD-043/exports/**
 
 # External analysis documents (not project source)
-docs/تحليل وحدة التصدير والاستيربد/
+docs/╪ز╪ص┘┘è┘ ┘ê╪ص╪»╪ر ╪د┘╪ز╪╡╪»┘è╪▒ ┘ê╪د┘╪د╪│╪ز┘è╪▒╪ذ╪»/
+
+_seed_templates_evals.php
