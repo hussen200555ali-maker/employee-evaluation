@@ -1,38 +1,49 @@
-# --- CD-006 قرار Git: استثناءات المستشار + الإضافات المعتمدة ---
-/vendor/
-/storage/backups/
-/storage/logs/
+﻿# Project ignores (local/runtime/secrets)
+config/database.php
+config/installed.lock
+.env
+.env.*
+
+# Dependencies / generated
+vendor/
+
+# Runtime storage
+storage/logs/*
+!storage/logs/.gitkeep
+storage/backups/
+storage/cache/
+storage/framework/
+public/uploads/*
+!public/uploads/.gitkeep
+
+# Local temp / emergency
 /_emergency/
 /_backup/
 /_tmp/
 /temp/
-/.opencode/
-/.vscode/
-/config/database.php
-/setup/employee_evaluation_mvc.sql
-/database/employee_evaluation_mvc.sql
-/backups/*
-!/backups/.htaccess
+/tmp/
 
-# SQL: الجذر فقط يُهمَل — الترحيلات تبقى متعقَّبة
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# SQL dumps / archives / local scripts (keep migrations)
 /*.sql
 /*.sql.gz
 !database/migrations/*.sql
+*.zip
+*.rar
+*.7z
+*.tmp
+*.log
+*.ps1
 
-# ملفات مؤقتة/تطوير متناثرة في الجذر
-/*.zip
-/*.txt
-!/README.txt
-/*.ps1
-/*.php
-*.pdf
-
-# IDE / نظام التشغيل
-Thumbs.db
-Desktop.ini
+# Project-specific local artifacts
+app/cache/
 /CD-001_delivery/
 /Pictures/
-/app/cache/
-
-# CD-042: temp Excel test files
 tests/tmp-excel/
+_seed_templates_evals.php
