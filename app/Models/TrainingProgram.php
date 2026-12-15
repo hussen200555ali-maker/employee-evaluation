@@ -126,6 +126,21 @@ class TrainingProgram extends Model {
         return [implode(' AND ', $where), $params];
     }
 
+    /** Allow-listed sort columns; nothing from the request reaches SQL directly. */
+    private function buildRegistryOrder(array $f): string {
+        $map = [
+            'title'      => 'tp.title',
+            'type'       => 'tp.type',
+            'start_date' => 'tp.start_date',
+            'end_date'   => 'tp.end_date',
+            'branch'     => 'b.name',
+        ];
+        $sort = (string)($f['sort'] ?? '');
+        $column = $map[$sort] ?? 'tp.start_date';
+        $direction = (($f['dir'] ?? '') === 'asc') ? 'ASC' : 'DESC';
+        return " ORDER BY {$column} {$direction}, tp.id DESC";
+    }
+
     public function search(array $f = []): array {
         $sql = "SELECT tp.*, b.name AS branch_name, d.name AS department_name, tc.name AS catalog_name,
                    (SELECT COUNT(*) FROM program_participants pp WHERE pp.program_id = tp.id) AS participant_count
@@ -135,7 +150,17 @@ class TrainingProgram extends Model {
                 LEFT JOIN training_catalogs tc ON tc.id = tp.catalog_id";
         [$whereSql, $params] = $this->buildRegistryFilters($f, true);
         if ($whereSql !== '') { $sql .= " WHERE " . $whereSql; }
-        $sql .= " ORDER BY tp.start_date DESC, tp.id DESC";
+        $sql .= $this->buildRegistryOrder($f);
+
+        // Optional pagination: absent keys keep the previous "return everything" behaviour.
+        if (isset($f['per_page'])) {
+            $perPage = max(1, min(100, (int)$f['per_page']));
+            $page    = max(1, (int)($f['page'] ?? 1));
+            $sql .= " LIMIT :limit OFFSET :offset";
+            $params[':limit']  = $perPage;
+            $params[':offset'] = ($page - 1) * $perPage;
+        }
+
         $this->db->query($sql);
         foreach ($params as $k => $v) { $this->db->bind($k, $v); }
         return $this->db->fetchAll() ?: [];
@@ -164,6 +189,21 @@ class TrainingProgram extends Model {
             $counts['all'] += $total;
         }
         return $counts;
+    }
+
+    /** Total rows for the current filter set, including the active type tab. */
+    public function countForFilters(array $f = [], bool $includeType = true): int {
+        $sql = "SELECT COUNT(*) AS total
+                 FROM training_programs tp
+                 LEFT JOIN branches          b  ON b.id  = tp.executing_branch_id
+                 LEFT JOIN departments       d  ON d.id  = tp.executing_department_id
+                 LEFT JOIN training_catalogs tc ON tc.id = tp.catalog_id";
+        [$whereSql, $params] = $this->buildRegistryFilters($f, $includeType);
+        if ($whereSql !== '') { $sql .= " WHERE " . $whereSql; }
+        $this->db->query($sql);
+        foreach ($params as $k => $v) { $this->db->bind($k, $v); }
+        $row = $this->db->fetch();
+        return (int)($row->total ?? 0);
     }
 
     public function participantCount(int $id): int {
