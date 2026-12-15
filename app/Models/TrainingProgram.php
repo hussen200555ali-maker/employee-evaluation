@@ -97,6 +97,35 @@ class TrainingProgram extends Model {
 
     /* ============ CD-036.3 : Registry search + delete ============ */
 
+    /**
+     * Shared WHERE builder for the registry queries.
+     * $includeType=false is used for facet counts so both course and workshop
+     * totals are available while a type tab is active.
+     */
+    private function buildRegistryFilters(array $f, bool $includeType = true): array {
+        $where = [];
+        $params = [];
+
+        $search = trim((string)($f['search'] ?? ''));
+        if ($search !== '') {
+            $where[] = "(tp.title LIKE :search1 OR tc.name LIKE :search2)";
+            $params[':search1'] = "%{$search}%";
+            $params[':search2'] = "%{$search}%";
+        }
+
+        if ($includeType && !empty($f['type']) && in_array($f['type'], ['course','workshop'], true)) {
+            $where[] = "tp.type = :type";
+            $params[':type'] = $f['type'];
+        }
+
+        if (!empty($f['branch_id']))     { $where[] = "tp.executing_branch_id = :bid";     $params[':bid'] = (int)$f['branch_id']; }
+        if (!empty($f['department_id'])) { $where[] = "tp.executing_department_id = :did"; $params[':did'] = (int)$f['department_id']; }
+        if (!empty($f['from_date']))     { $where[] = "tp.start_date >= :fd";              $params[':fd'] = $f['from_date']; }
+        if (!empty($f['to_date']))       { $where[] = "tp.end_date <= :td";                $params[':td'] = $f['to_date']; }
+
+        return [implode(' AND ', $where), $params];
+    }
+
     public function search(array $f = []): array {
         $sql = "SELECT tp.*, b.name AS branch_name, d.name AS department_name, tc.name AS catalog_name,
                    (SELECT COUNT(*) FROM program_participants pp WHERE pp.program_id = tp.id) AS participant_count
@@ -104,25 +133,37 @@ class TrainingProgram extends Model {
                 LEFT JOIN branches          b  ON b.id  = tp.executing_branch_id
                 LEFT JOIN departments       d  ON d.id  = tp.executing_department_id
                 LEFT JOIN training_catalogs tc ON tc.id = tp.catalog_id";
-        $where = []; $params = [];
-        $search = trim((string)($f['search'] ?? ''));
-        if ($search !== '') {
-            $where[] = "(tp.title LIKE :search1 OR tc.name LIKE :search2)";
-            $params[':search1'] = "%{$search}%";
-            $params[':search2'] = "%{$search}%";
-        }
-        if (!empty($f['type']) && in_array($f['type'], ['course','workshop'], true)) {
-            $where[] = "tp.type = :type"; $params[':type'] = $f['type'];
-        }
-        if (!empty($f['branch_id']))     { $where[] = "tp.executing_branch_id = :bid";     $params[':bid'] = (int)$f['branch_id']; }
-        if (!empty($f['department_id'])) { $where[] = "tp.executing_department_id = :did"; $params[':did'] = (int)$f['department_id']; }
-        if (!empty($f['from_date']))     { $where[] = "tp.start_date >= :fd";              $params[':fd'] = $f['from_date']; }
-        if (!empty($f['to_date']))       { $where[] = "tp.end_date <= :td";                $params[':td'] = $f['to_date']; }
-        if ($where) { $sql .= " WHERE " . implode(" AND ", $where); }
+        [$whereSql, $params] = $this->buildRegistryFilters($f, true);
+        if ($whereSql !== '') { $sql .= " WHERE " . $whereSql; }
         $sql .= " ORDER BY tp.start_date DESC, tp.id DESC";
         $this->db->query($sql);
         foreach ($params as $k => $v) { $this->db->bind($k, $v); }
         return $this->db->fetchAll() ?: [];
+    }
+
+    /** Facet counts for the type tabs; the active type filter is intentionally ignored. */
+    public function countsByType(array $f = []): array {
+        $sql = "SELECT tp.type AS type, COUNT(*) AS total
+                 FROM training_programs tp
+                 LEFT JOIN branches          b  ON b.id  = tp.executing_branch_id
+                 LEFT JOIN departments       d  ON d.id  = tp.executing_department_id
+                 LEFT JOIN training_catalogs tc ON tc.id = tp.catalog_id";
+        [$whereSql, $params] = $this->buildRegistryFilters($f, false);
+        if ($whereSql !== '') { $sql .= " WHERE " . $whereSql; }
+        $sql .= " GROUP BY tp.type";
+        $this->db->query($sql);
+        foreach ($params as $k => $v) { $this->db->bind($k, $v); }
+
+        $counts = ['all' => 0, 'course' => 0, 'workshop' => 0];
+        foreach ($this->db->fetchAll() ?: [] as $row) {
+            $type  = (string)($row->type ?? '');
+            $total = (int)($row->total ?? 0);
+            if ($type !== 'all' && array_key_exists($type, $counts)) {
+                $counts[$type] = $total;
+            }
+            $counts['all'] += $total;
+        }
+        return $counts;
     }
 
     public function participantCount(int $id): int {

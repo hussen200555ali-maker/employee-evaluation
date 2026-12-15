@@ -187,8 +187,10 @@ class TrainingProgramController extends Controller {
             'from_date'     => trim((string)($_GET['from_date'] ?? '')),
             'to_date'       => trim((string)($_GET['to_date'] ?? '')),
         ];
+        $programModel = new TrainingProgram();
         $this->view('training_programs/index', [
-            'programs'    => (new TrainingProgram())->search($filters),
+            'programs'    => $programModel->search($filters),
+            'typeCounts'  => $programModel->countsByType($filters),
             'filters'     => $filters,
             'branches'    => (new Branch())->getAll(),
             'departments' => (new Department())->getAll(),
