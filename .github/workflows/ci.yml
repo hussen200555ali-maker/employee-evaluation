@@ -35,17 +35,11 @@ jobs:
 
       - name: PHP syntax check
         run: |
-          find . -type f -name '*.php' \
-            -not -path './vendor/*' \
-            -not -path './node_modules/*' \
-            -not -path './storage/*' \
-            -not -path './_backup/*' \
-            -not -path './_emergency/*' \
-            -not -path './temp/*' \
-            -not -path './.git/*' \
-            -not -path './app/Libraries/*' \
-            -not -path './public/libs/*' \
-            -not -path './public/js/libs/*' \
+          find app config cron database public routes setup tests -type f -name '*.php' \
+            -not -path '*/Libraries/*' \
+            -not -path '*/vendor/*' \
+            -not -path '*/node_modules/*' \
+            -not -path '*/libs/*' \
             -print0 | while IFS= read -r -d '' f; do
               php -l "$f" || { echo "LINT_FAILED: $f"; exit 1; }
             done
