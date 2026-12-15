@@ -4,10 +4,6 @@
 - التاريخ: 2026-12-15
 - المشروع: `C:\xampp\htdocs\employee-evaluation`
 - الصفحة المستهدفة: `http://localhost/employee-evaluation/training/programs`
-- الملفات المتوقع تعديلها:
-  - `app/Models/TrainingProgram.php`
-  - `app/Controllers/TrainingProgramController.php`
-  - `app/Views/training_programs/index.php`
 - الفرع: `feat/training-program-tabs` (من `origin/master`)
 - المستودع: `https://github.com/hussen200555ali-maker/employee-evaluation.git`
 
@@ -27,57 +23,58 @@
 ## المراحل
 
 ### المرحلة 0 — التوثيق المسبق
-**الحالة:** مكتملة
-**النطاق:** إنشاء هذه الخطة + سجل عمل أولي.
-
-**Rollback:** حذف ملفات التوثيق أو `git revert` للكوميت.
+**الحالة:** مكتملة  
+**ما تم:** إنشاء هذه الخطة + سجل عمل أولي قبل أي تعديل كود.  
+**Rollback:** `git revert b7c47e4`.
 
 ### المرحلة 1 — Model
-**الحالة:** قيد التنفيذ
-**النطاق:**
-- استخراج بناء شروط الفلترة إلى دالة مشتركة.
-- إضافة `countsByType(array $filters)` دون تكرار SQL.
+**الحالة:** مكتملة  
+**الملف:** `app/Models/TrainingProgram.php`  
+**ما تم:**
+- استخراج بناء شروط الفلترة إلى `buildRegistryFilters()`.
 - الإبقاء على `search()` بسلوكها الحالي.
-
-**معايير القبول:** عدّادات صحيحة لنفس الفلاتر، بدون تكرار منطق WHERE.
-
-**Rollback:** `git revert` لكوميت المودل.
+- إضافة `countsByType()` التي تتجاهل فلتر النوع النشط عمدًا لعرض عدّادي الدورات والورش معًا.  
+**Rollback:** `git revert 4f19c85`.
 
 ### المرحلة 2 — Controller
-**الحالة:** قيد التنفيذ
-**النطاق:**
-- تمرير `typeCounts` إلى الـ view داخل `TrainingProgramController@index()`.
-- عدم تغيير `filters['type']` أو الصلاحيات.
-
-**Rollback:** `git revert` لكوميت Controller.
+**الحالة:** مكتملة  
+**الملف:** `app/Controllers/TrainingProgramController.php`  
+**ما تم:**
+- تمرير `typeCounts` إلى الـ view ضمن `index()`.
+- عدم تغيير `filters['type']` أو الصلاحيات.  
+**Rollback:** `git revert 4f19c85`.
 
 ### المرحلة 3 — View / UX
-**الحالة:** قيد التنفيذ
-**النطاق:**
-- شريط وجهات علوي بروابط تحفظ الفلاتر.
-- حذف فلتر النوع من لوحة الفلاتر + حقل مخفي يحفظ الوجهة عند البحث.
-- زر إنشاء حسب السياق.
-- عمود نوع + شارات.
+**الحالة:** مكتملة  
+**الملف:** `app/Views/training_programs/index.php`  
+**ما تم:**
+- شريط وجهات علوي بروابط تحفظ الفلاتر في الرابط.
+- حذف فلتر النوع من لوحة الفلاتر + حقل مخفي يحفظ الوجهة عند إرسال البحث.
+- زر إنشاء حسب السياق (دورة / ورشة / الاثنان في «الكل»).
+- عمود «النوع» مع شارات مميزة.
 - ملخص ديناميكي + Empty states مخصصة.
-- توافق مع الموبايل.
-
-**Rollback:** `git revert` لكوميت الواجهة.
+- توافق مع الشاشات الصغيرة (تمرير أفقي للوجهات).  
+**Rollback:** `git revert 2e303c8`.
 
 ### المرحلة 4 — التحقق
-**الحالة:** قيد التنفيذ
-**النطاق:**
-- `php -l` للملفات المعدلة.
-- تحقق منطقي من الروابط/الفلاتر/العدّادات.
-- تحقق HTTP أساسي للصفحة.
-
-**Rollback:** إصلاح في كوميت لاحق أو revert.
+**الحالة:** مكتملة  
+**ما تم:**
+- `php -l` ناجح للملفات الثلاثة المعدلة.
+- اختبار مودل مباشر:
+  - العدّادات: `all=6`, `course=3`, `workshop=3`.
+  - عدد صفوف `search()` يطابق العدّادات.
+  - تمرير `type=course` إلى `countsByType()` لا يغيّر العدّادات (سلوك مقصود).
+  - اختبار بفلتر بحث `SEED`: العدّادات وعدد الصفوف متطابقان.  
+**ملاحظة:** محاولة فتح الصفحة عبر HTTP توقفت عند تسجيل الدخول لأن كلمة `demo_admin` المحلية لا تطابق `Demo@2026`؛ لا علاقة لها بالتغييرات.  
+**Rollback:** إصلاح في كوميت لاحق أو revert للكوميت المرتبط.
 
 ### المرحلة 5 — التوثيق اللاحق والـ Git
-**الحالة:** قيد التنفيذ
-**النطاق:**
-- تحديث سجل العمل بنتائج المراحل.
-- Commit منفصل لكل مرحلة (أو حسب التجميع المعتمد).
-- Push الفرع فقط، بدون دمج إلى `master`.
-
-**Rollback قبل الدمج:** `git revert <commit>` أو حذف الفرع.
-**Rollback بعد الدمج (لاحقًا فقط):** `git revert -m 1 <merge_commit>`.
+**الحالة:** مكتملة (بدون دمج إلى `master`)  
+**الالتزامات:**
+- `b7c47e4` — docs: add plan and worklog for training program type facets
+- `4f19c85` — feat: add server-side type facet counts for training programs
+- `2e303c8` — feat: add course and workshop facets to programs registry
+- كوميت توثيق نهائي (هذا التحديث)  
+**الدمج:** لم يتم؛ بانتظار موافقة منفصلة.  
+**Rollback قبل الدمج:** `git revert <commit>` أو حذف الفرع.  
+**Rollback بعد الدمج لاحقًا:** `git revert -m 1 <merge_commit>`.
