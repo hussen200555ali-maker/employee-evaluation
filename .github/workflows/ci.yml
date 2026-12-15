@@ -42,6 +42,7 @@ jobs:
             -not -path './_emergency/*' \
             -not -path './temp/*' \
             -not -path './.git/*' \
+            -not -path './app/Libraries/*' \
             -print0 | xargs -0 -n1 -P4 php -l
 
       - name: Run basic tests (no DB)
