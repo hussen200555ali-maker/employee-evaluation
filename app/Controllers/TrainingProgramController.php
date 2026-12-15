@@ -183,6 +183,7 @@ class TrainingProgramController extends Controller {
         $sort_cols  = ['title', 'type', 'start_date', 'end_date', 'branch'];
         $sort       = is_string($sortRaw) && in_array($sortRaw, $sort_cols, true) ? $sortRaw : 'start_date';
         $dir        = (($_GET['dir'] ?? '') === 'asc') ? 'asc' : 'desc';
+        $viewMode   = (($_GET['view'] ?? '') === 'table') ? 'table' : 'cards';
 
         $perPageRaw = $_GET['per_page'] ?? 20;
         $perPage    = (is_scalar($perPageRaw) && in_array((int)$perPageRaw, [10, 20, 50], true))
@@ -201,9 +202,11 @@ class TrainingProgramController extends Controller {
             'dir'           => $dir,
             'page'          => $page,
             'per_page'      => $perPage,
+            'view'          => $viewMode,
         ];
 
         $programModel = new TrainingProgram();
+        $stats      = $programModel->summaryStats($filters);
         $total      = $programModel->countForFilters($filters);
         $totalPages = max(1, (int)ceil($total / $perPage));
         $page       = min($page, $totalPages);
@@ -220,6 +223,8 @@ class TrainingProgramController extends Controller {
                 'total_pages' => $totalPages,
             ],
             'sort'        => ['column' => $sort, 'dir' => $dir],
+            'stats'       => $stats,
+            'viewMode'    => $viewMode,
             'branches'    => (new Branch())->getAll(),
             'departments' => (new Department())->getAll(),
             'pageTitle'   => 'سجل البرامج التدريبية',

@@ -206,6 +206,30 @@ class TrainingProgram extends Model {
         return (int)($row->total ?? 0);
     }
 
+    /** KPI values for the dashboard header, scoped to the current filters. */
+    public function summaryStats(array $f = []): array {
+        $today = date('Y-m-d');
+        $sql = "SELECT SUM(CASE WHEN tp.start_date <= :today1 AND tp.end_date >= :today2 THEN 1 ELSE 0 END) AS active_count,
+                       COALESCE(SUM(pc.participant_count), 0) AS participant_total
+                 FROM training_programs tp
+                 LEFT JOIN branches          b  ON b.id  = tp.executing_branch_id
+                 LEFT JOIN departments       d  ON d.id  = tp.executing_department_id
+                 LEFT JOIN training_catalogs tc ON tc.id = tp.catalog_id
+                 LEFT JOIN (SELECT program_id, COUNT(*) AS participant_count FROM program_participants GROUP BY program_id) pc
+                        ON pc.program_id = tp.id";
+        [$whereSql, $params] = $this->buildRegistryFilters($f, true);
+        if ($whereSql !== '') { $sql .= " WHERE " . $whereSql; }
+        $params[':today1'] = $today;
+        $params[':today2'] = $today;
+        $this->db->query($sql);
+        foreach ($params as $k => $v) { $this->db->bind($k, $v); }
+        $row = $this->db->fetch();
+        return [
+            'active'      => (int)($row->active_count ?? 0),
+            'participants' => (int)($row->participant_total ?? 0),
+        ];
+    }
+
     public function participantCount(int $id): int {
         $this->db->query("SELECT COUNT(*) FROM program_participants WHERE program_id = :id");
         $this->db->bind(':id', $id);
