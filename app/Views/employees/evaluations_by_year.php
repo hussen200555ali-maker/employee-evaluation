@@ -64,7 +64,7 @@ $monthNames = ['01'=>'يناير','02'=>'فبراير','03'=>'مارس','04'=>'�
 .analytics-body{ padding:14px; }
 .analytics-collapsed .analytics-body{ display:none; }
 .analytics-collapsed .analytics-head{ border-bottom:none; }
-.main-content-grid{ display:grid; grid-template-columns:58% 42%; gap:16px; align-items:start; }
+.main-content-grid{ display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:14px; align-items:start; }
 .charts-column{ min-width:0; display:flex; flex-direction:column; gap:14px;}
 .records-column{ min-width:0; display:flex; flex-direction:column; gap:12px;}
 .kpi-grid{ display:grid; grid-template-columns:repeat(4, minmax(120px,1fr)); gap:10px; margin-bottom:0;}
@@ -80,7 +80,7 @@ $monthNames = ['01'=>'يناير','02'=>'فبراير','03'=>'مارس','04'=>'�
 /* Toolbar */
 .toolbar{ padding:12px; border:1px solid var(--border); border-radius:14px; background:#fff; box-shadow:var(--shadow-sm); position:sticky; top:8px; z-index:5; }
 .toolbar-top{ display:flex; gap:10px; align-items:center; justify-content:space-between; flex-wrap:wrap; margin-bottom:10px; }
-.toolbar-title{ font-size:13px; font-weight:800; color:var(--text); display:flex; align-items:center; gap:8px; }
+.toolbar-title{ font-size:13px; font-weight:800; color:var(--text); display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
 .toolbar-title i{ color:var(--brand); }
 .results-pill{ background:#f0faf7; color:var(--brand); border:1px solid #cfe7df; padding:5px 10px; border-radius:999px; font-size:11px; font-weight:800; }
 .toolbar-grid{ display:grid; grid-template-columns: minmax(180px,2fr) repeat(5, minmax(110px,1fr)); gap:8px; align-items:end; }
@@ -175,73 +175,56 @@ $monthNames = ['01'=>'يناير','02'=>'فبراير','03'=>'مارس','04'=>'�
     </div>
   <?php else: ?>
 
-  <div class="panel-card analytics-panel" id="analyticsPanel">
+  <div class="panel-card analytics-panel analytics-collapsed" id="analyticsPanel">
     <div class="analytics-head">
       <h4><i class="fas fa-chart-pie"></i> ملخص وتحليلات السنة</h4>
-      <button type="button" class="btn-sm-ui section-toggle" id="toggleAnalyticsBtn"><i class="fas fa-eye-slash"></i> إخفاء التحليلات</button>
+      <button type="button" class="btn-sm-ui section-toggle" id="toggleAnalyticsBtn"><i class="fas fa-eye"></i> إظهار التحليلات</button>
     </div>
     <div class="analytics-body">
+      <div class="kpi-grid" style="margin-bottom:14px;">
+        <div class="kpi-card">
+          <div class="kpi-icon"><i class="fas fa-star"></i></div>
+          <div class="kpi-val"><?php echo $avg!==null ? $avg.'%' : '—'; ?></div>
+          <div class="kpi-lbl">متوسط الأداء</div>
+          <div class="kpi-sub">من <?php echo count($evaluations); ?> تقييمات</div>
+        </div>
+        <div class="kpi-card gold">
+          <div class="kpi-icon"><i class="fas fa-trophy"></i></div>
+          <div class="kpi-val" style="color:#92400e;"><?php echo $maxScore!==null ? $maxScore.'%' : '—'; ?></div>
+          <div class="kpi-lbl">أعلى درجة</div>
+          <div class="kpi-sub">أفضل نتيجة</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-icon"><i class="fas fa-building"></i></div>
+          <div class="kpi-val"><?php echo isset($comparisonStats->department_average) && $comparisonStats->department_average!==null ? round($comparisonStats->department_average,2).'%' : '—'; ?></div>
+          <div class="kpi-lbl">متوسط القسم</div>
+          <div class="kpi-sub">مقارنة</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-icon"><i class="fas fa-globe"></i></div>
+          <div class="kpi-val"><?php echo isset($comparisonStats->company_average) && $comparisonStats->company_average!==null ? round($comparisonStats->company_average,2).'%' : '—'; ?></div>
+          <div class="kpi-lbl">متوسط الشركة</div>
+          <div class="kpi-sub">عام <?php echo $year; ?></div>
+        </div>
+      </div>
+
       <div class="main-content-grid">
-        <div class="charts-column">
-          <div class="kpi-grid">
-            <div class="kpi-card">
-              <div class="kpi-icon"><i class="fas fa-star"></i></div>
-              <div class="kpi-val"><?php echo $avg!==null ? $avg.'%' : '—'; ?></div>
-              <div class="kpi-lbl">متوسط الأداء</div>
-              <div class="kpi-sub">من <?php echo count($evaluations); ?> تقييمات</div>
-            </div>
-            <div class="kpi-card gold">
-              <div class="kpi-icon"><i class="fas fa-trophy"></i></div>
-              <div class="kpi-val" style="color:#92400e;"><?php echo $maxScore!==null ? $maxScore.'%' : '—'; ?></div>
-              <div class="kpi-lbl">أعلى درجة</div>
-              <div class="kpi-sub">أفضل نتيجة</div>
-            </div>
-            <div class="kpi-card">
-              <div class="kpi-icon"><i class="fas fa-building"></i></div>
-              <div class="kpi-val"><?php echo isset($comparisonStats->department_average) && $comparisonStats->department_average!==null ? round($comparisonStats->department_average,2).'%' : '—'; ?></div>
-              <div class="kpi-lbl">متوسط القسم</div>
-              <div class="kpi-sub">مقارنة</div>
-            </div>
-            <div class="kpi-card">
-              <div class="kpi-icon"><i class="fas fa-globe"></i></div>
-              <div class="kpi-val"><?php echo isset($comparisonStats->company_average) && $comparisonStats->company_average!==null ? round($comparisonStats->company_average,2).'%' : '—'; ?></div>
-              <div class="kpi-lbl">متوسط الشركة</div>
-              <div class="kpi-sub">عام <?php echo $year; ?></div>
-            </div>
-          </div>
-
-          <div class="chart-card">
-            <h4><i class="fas fa-bullseye"></i> خريطة الكفاءات</h4>
-            <div style="height:260px; position:relative;"><canvas id="radarChart"></canvas></div>
-            <div class="chart-hint"><i class="fas fa-info-circle"></i> كل محور = متوسط معيار</div>
-          </div>
-
-          <div class="unified-chart">
-            <h4><i class="fas fa-chart-area"></i> تطور الأداء عبر التقييمات</h4>
-            <?php if(count($evaluations) === 1): ?>
-              <div style="background:#f0faf7; border:1px solid #d1e7dd; border-radius:10px; padding:10px 12px; margin-bottom:12px; display:flex; align-items:center; gap:10px; font-size:12px; color:var(--text);">
-                <i class="fas fa-lightbulb" style="color:var(--gold); font-size:14px;"></i>
-                <span>تقييم واحد فقط في <?php echo $year; ?> — أضف تقييمات أخرى لرؤية خط التطور.</span>
-              </div>
-            <?php endif; ?>
-            <div style="height:280px; position:relative;"><canvas id="unifiedChart"></canvas></div>
-            <div class="hint"><i class="fas fa-info-circle"></i> مرر على النقاط للتفاصيل</div>
-          </div>
+        <div class="chart-card">
+          <h4><i class="fas fa-bullseye"></i> خريطة الكفاءات</h4>
+          <div style="height:260px; position:relative;"><canvas id="radarChart"></canvas></div>
+          <div class="chart-hint"><i class="fas fa-info-circle"></i> كل محور = متوسط معيار</div>
         </div>
 
-        <div class="panel-card" style="padding:14px; align-self:stretch;">
-          <div style="font-size:13px; font-weight:800; color:var(--text); margin-bottom:10px; display:flex; align-items:center; gap:8px;"><i class="fas fa-filter" style="color:var(--brand);"></i> ملخص سريع</div>
-          <div style="display:grid; gap:8px; font-size:12px;">
-            <div style="display:flex; justify-content:space-between; padding:8px 10px; background:#f8fbfa; border-radius:10px;"><span style="color:var(--muted);">إجمالي التقييمات</span><strong id="statTotal"><?php echo count($evaluations); ?></strong></div>
-            <div style="display:flex; justify-content:space-between; padding:8px 10px; background:#f8fbfa; border-radius:10px;"><span style="color:var(--muted);">المكتملة</span><strong><?php echo $statusCounts['completed']; ?></strong></div>
-            <div style="display:flex; justify-content:space-between; padding:8px 10px; background:#f8fbfa; border-radius:10px;"><span style="color:var(--muted);">مسودات/غير مكتملة</span><strong><?php echo $statusCounts['draft'] + $statusCounts['other']; ?></strong></div>
-            <div style="display:flex; justify-content:space-between; padding:8px 10px; background:#f8fbfa; border-radius:10px;"><span style="color:var(--muted);">أقل درجة</span><strong><?php echo $minScore!==null ? $minScore.'%' : '—'; ?></strong></div>
-            <div style="display:flex; justify-content:space-between; padding:8px 10px; background:#f8fbfa; border-radius:10px;"><span style="color:var(--muted);">متوسط النتائج الظاهرة</span><strong id="visibleAvg"><?php echo $avg!==null ? $avg.'%' : '—'; ?></strong></div>
-          </div>
-          <div style="margin-top:12px; padding-top:12px; border-top:1px dashed var(--border); font-size:11px; color:var(--muted); line-height:1.8;">
-            <i class="fas fa-lightbulb" style="color:var(--gold);"></i>
-            استخدم البحث والفلاتر أدناه للوصول السريع لأي استمارة. يمكنك التبديل بين العرض الشبكي والجدول لرؤية أكبر عدد من التقييمات.
-          </div>
+        <div class="unified-chart">
+          <h4><i class="fas fa-chart-area"></i> تطور الأداء عبر التقييمات</h4>
+          <?php if(count($evaluations) === 1): ?>
+            <div style="background:#f0faf7; border:1px solid #d1e7dd; border-radius:10px; padding:10px 12px; margin-bottom:12px; display:flex; align-items:center; gap:10px; font-size:12px; color:var(--text);">
+              <i class="fas fa-lightbulb" style="color:var(--gold); font-size:14px;"></i>
+              <span>تقييم واحد فقط في <?php echo $year; ?> — أضف تقييمات أخرى لرؤية خط التطور.</span>
+            </div>
+          <?php endif; ?>
+          <div style="height:280px; position:relative;"><canvas id="unifiedChart"></canvas></div>
+          <div class="hint"><i class="fas fa-info-circle"></i> مرر على النقاط للتفاصيل</div>
         </div>
       </div>
     </div>
@@ -249,7 +232,11 @@ $monthNames = ['01'=>'يناير','02'=>'فبراير','03'=>'مارس','04'=>'�
 
   <div class="toolbar" id="evalToolbar">
     <div class="toolbar-top">
-      <div class="toolbar-title"><i class="fas fa-sliders-h"></i> استعراض التقييمات <span class="results-pill" id="resultsCount">عرض <?php echo count($evaluations); ?> من <?php echo count($evaluations); ?></span></div>
+      <div class="toolbar-title">
+        <i class="fas fa-sliders-h"></i> استعراض التقييمات
+        <span class="results-pill" id="resultsCount">عرض <?php echo count($evaluations); ?> من <?php echo count($evaluations); ?></span>
+        <span class="results-pill" id="visibleAvgPill" title="متوسط الدرجات الظاهرة حسب الفلاتر">متوسط الظاهر: <strong id="visibleAvg"><?php echo $avg!==null ? $avg.'%' : '—'; ?></strong></span>
+      </div>
       <div class="view-toggle" aria-label="تبديل العرض">
         <button type="button" class="view-btn active" id="viewGridBtn" data-view="grid"><i class="fas fa-th-large"></i> شبكة</button>
         <button type="button" class="view-btn" id="viewListBtn" data-view="list"><i class="fas fa-list"></i> قائمة</button>
