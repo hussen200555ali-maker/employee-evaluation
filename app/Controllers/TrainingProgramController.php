@@ -179,6 +179,17 @@ class TrainingProgramController extends Controller {
     /* ============ CD-036.3 : Registry (index) + edit/update/destroy ============ */
 
     public function index() {
+        $sortRaw    = $_GET['sort'] ?? '';
+        $sort_cols  = ['title', 'type', 'start_date', 'end_date', 'branch'];
+        $sort       = is_string($sortRaw) && in_array($sortRaw, $sort_cols, true) ? $sortRaw : 'start_date';
+        $dir        = (($_GET['dir'] ?? '') === 'asc') ? 'asc' : 'desc';
+
+        $perPageRaw = $_GET['per_page'] ?? 20;
+        $perPage    = (is_scalar($perPageRaw) && in_array((int)$perPageRaw, [10, 20, 50], true))
+            ? (int)$perPageRaw : 20;
+        $pageRaw    = $_GET['page'] ?? 1;
+        $page       = is_scalar($pageRaw) ? max(1, (int)$pageRaw) : 1;
+
         $filters = [
             'search'        => trim((string)($_GET['search'] ?? '')),
             'type'          => in_array(($_GET['type'] ?? ''), ['course','workshop'], true) ? $_GET['type'] : '',
@@ -186,15 +197,32 @@ class TrainingProgramController extends Controller {
             'department_id' => !empty($_GET['department_id']) ? (int)$_GET['department_id'] : null,
             'from_date'     => trim((string)($_GET['from_date'] ?? '')),
             'to_date'       => trim((string)($_GET['to_date'] ?? '')),
+            'sort'          => $sort,
+            'dir'           => $dir,
+            'page'          => $page,
+            'per_page'      => $perPage,
         ];
+
         $programModel = new TrainingProgram();
+        $total      = $programModel->countForFilters($filters);
+        $totalPages = max(1, (int)ceil($total / $perPage));
+        $page       = min($page, $totalPages);
+        $filters['page'] = $page;
+
         $this->view('training_programs/index', [
-            'programs'    => $programModel->search($filters),
-            'typeCounts'  => $programModel->countsByType($filters),
-            'filters'     => $filters,
+            'programs'   => $programModel->search($filters),
+            'typeCounts' => $programModel->countsByType($filters),
+            'filters'    => $filters,
+            'pagination' => [
+                'page'        => $page,
+                'per_page'    => $perPage,
+                'total'       => $total,
+                'total_pages' => $totalPages,
+            ],
+            'sort'        => ['column' => $sort, 'dir' => $dir],
             'branches'    => (new Branch())->getAll(),
             'departments' => (new Department())->getAll(),
-            'pageTitle'   => '📋 سجل البرامج التدريبية',
+            'pageTitle'   => 'سجل البرامج التدريبية',
         ]);
     }
 
