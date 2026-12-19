@@ -4,7 +4,7 @@ use App\Core\Database;
 use App\Models\Evaluation;
 use App\Models\Template;
 
-class TemplateEvaluationMetadataTest extends TestCase
+class TemplateEvaluationMetadataModelTest extends TestCase
 {
     public function setUp(): void
     {

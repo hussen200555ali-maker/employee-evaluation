@@ -9,7 +9,7 @@ use App\Core\Database;
 use App\Controllers\BulkEvaluationController;
 use App\Services\EmployeeReportService;
 
-class CD037EvaluationLinkingTest extends TestCase
+class CD037EvaluationLinkingServiceTest extends TestCase
 {
     public function setUp(): void
     {

@@ -3,7 +3,7 @@
 use App\Core\Database;
 use App\Models\Evaluation;
 
-class EvaluationGradePersistenceTest extends TestCase
+class EvaluationGradePersistenceModelTest extends TestCase
 {
     public function setUp(): void
     {

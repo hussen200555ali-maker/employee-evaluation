@@ -50,8 +50,10 @@ class CD037EvaluationLinkingTest extends TestCase
     {
         [$programId, $empId, $tplId] = $this->findFixtures();
         if ($programId < 1 || $empId < 1 || $tplId < 1) { return; } // vacuous if no fixtures
-        $this->db->query("INSERT INTO evaluations (template_id, evaluated_employee_id, evaluator_employee_id, entity_type, entity_id, evaluation_type, status, evaluation_date) VALUES (:tpl, :emp, :emp, 'employee', :emp, 'course', 'draft', NOW())");
+        $this->db->query("INSERT INTO evaluations (template_id, evaluated_employee_id, evaluator_employee_id, entity_type, entity_id, evaluation_type, status, evaluation_date, created_by_user_id) VALUES (:tpl, :emp, :empEvaluator, 'employee', :empEntity, 'course', 'draft', NOW(), :creator)");
         $this->db->bind(':tpl', $tplId); $this->db->bind(':emp', $empId);
+        $this->db->bind(':empEvaluator', $empId); $this->db->bind(':empEntity', $empId);
+        $this->db->bind(':creator', (int)($_SESSION['user_id'] ?? 1));
         $this->db->execute();
         $evalId = (int)$this->db->lastInsertId();
         // simulate saveEvaluationContext
@@ -84,8 +86,10 @@ class CD037EvaluationLinkingTest extends TestCase
     {
         [$programId, $empId, $tplId] = $this->findFixtures();
         if ($programId < 1 || $empId < 1 || $tplId < 1) { return; }
-        $this->db->query("INSERT INTO evaluations (template_id, evaluated_employee_id, evaluator_employee_id, entity_type, entity_id, evaluation_type, status, evaluation_date) VALUES (:tpl, :emp, :emp, 'employee', :emp, 'course', 'draft', NOW())");
+        $this->db->query("INSERT INTO evaluations (template_id, evaluated_employee_id, evaluator_employee_id, entity_type, entity_id, evaluation_type, status, evaluation_date, created_by_user_id) VALUES (:tpl, :emp, :empEvaluator, 'employee', :empEntity, 'course', 'draft', NOW(), :creator)");
         $this->db->bind(':tpl', $tplId); $this->db->bind(':emp', $empId);
+        $this->db->bind(':empEvaluator', $empId); $this->db->bind(':empEntity', $empId);
+        $this->db->bind(':creator', (int)($_SESSION['user_id'] ?? 1));
         $this->db->execute();
         $evalId = (int)$this->db->lastInsertId();
         $this->db->query("UPDATE evaluations SET context_type='course', context_id=:cid WHERE id=:eid");
@@ -113,8 +117,10 @@ class CD037EvaluationLinkingTest extends TestCase
     {
         [$programId, $empId, $tplId] = $this->findFixtures();
         if ($programId < 1 || $empId < 1 || $tplId < 1) { return; }
-        $this->db->query("INSERT INTO evaluations (template_id, evaluated_employee_id, entity_type, entity_id, evaluation_type, status, evaluation_date, context_type, context_id, final_score) VALUES (:tpl, :emp, 'employee', :emp, 'course', 'completed', NOW(), 'course', :cid, 80.0)");
-        $this->db->bind(':tpl', $tplId); $this->db->bind(':emp', $empId); $this->db->bind(':cid', $programId);
+        $this->db->query("INSERT INTO evaluations (template_id, evaluated_employee_id, entity_type, entity_id, evaluation_type, status, evaluation_date, context_type, context_id, final_score, created_by_user_id) VALUES (:tpl, :emp, 'employee', :empEntity, 'course', 'completed', NOW(), 'course', :cid, 80.0, :creator)");
+        $this->db->bind(':tpl', $tplId); $this->db->bind(':emp', $empId);
+        $this->db->bind(':empEntity', $empId); $this->db->bind(':cid', $programId);
+        $this->db->bind(':creator', (int)($_SESSION['user_id'] ?? 1));
         $this->db->execute();
         try {
             $report = (new EmployeeReportService())->getProfileReport($empId);
@@ -135,7 +141,7 @@ class CD037EvaluationLinkingTest extends TestCase
         $fill = file_get_contents(APP_ROOT . '/app/Views/evaluations/fill.php');
         $this->assertTrue(strpos($fill, 'employee_in_course') !== false, 'fill.php يحتوي شرط employee_in_course');
         $this->assertTrue(strpos($fill, 'TrainingProgram') !== false, 'fill.php يستخدم TrainingProgram');
-        $this->assertTrue(strpos($fill, "name=\"context_course_id\"") !== false, 'fill.php به حقل context_course_id');
-        $this->assertTrue(strpos($fill, 'showProgramInfo') !== false, 'fill.php به showProgramInfo');
+        $this->assertTrue(strpos($fill, '$ctxName') !== false && strpos($fill, 'context_course_id') !== false, 'fill.php يبني اسم حقل السياق ديناميكياً عبر $ctxName');
+        $this->assertTrue(strpos($fill, '$isCourse') !== false, 'fill.php يستخدم $isCourse لتمييز الدورة عن الورشة');
     }
 }

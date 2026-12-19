@@ -94,8 +94,8 @@ class BulkEvaluationControllerTest extends TestCase
             $html = (string)ob_get_clean();
 
             $this->assertStringContainsString('التقييم الجماعي', $html);
-            $this->assertStringContainsString('templateSelect', $html);
-            $this->assertStringContainsString('evaluatorName', $html);
+            $this->assertStringContainsString('template-picker-container', $html);
+            $this->assertStringContainsString('cd041-evaluator', $html);
         } finally {
             while (ob_get_level() > $level) { ob_end_clean(); }
             $_SESSION = $previousSession;
@@ -360,10 +360,16 @@ class BulkEvaluationControllerTest extends TestCase
 
     public function testSaveSingleCreatesCompletedEvaluationWithScore(): void
     {
+        // saveSingle() يفتح معاملته الخاصة؛ لا معاملة خارجية هنا لتجنّب "There is already an active transaction".
+        // يُنظَّف أدناه صراحةً بالـ IDs المُنشأة في هذا الاختبار فقط (لا شروط LIKE/نطاقات واسعة).
         $db = Database::getInstance();
-        $db->beginTransaction();
+        $pdo = $db->getPdo();
         $previousSession = $_SESSION;
         $level = ob_get_level();
+        $templateId = 0;
+        $sectionId = 0;
+        $employeeId = 0;
+        $evaluationId = 0;
 
         try {
             $this->loginEvaluator();
@@ -411,7 +417,22 @@ class BulkEvaluationControllerTest extends TestCase
             while (ob_get_level() > $level) { ob_end_clean(); }
             $_SESSION = $previousSession;
             $_POST = [];
-            $db->rollBack();
+
+            // تنظيف إلزامي بالـ IDs المُلتقطة في هذا الاختبار فقط. أي استثناء هنا يُفشل الاختبار ويُبلَّغ.
+            if ($evaluationId > 0) {
+                $pdo->prepare('DELETE FROM evaluation_answers WHERE evaluation_id = :id')->execute(['id' => $evaluationId]);
+                $pdo->prepare('DELETE FROM evaluations WHERE id = :id')->execute(['id' => $evaluationId]);
+            }
+            if ($sectionId > 0) {
+                $pdo->prepare('DELETE FROM criteria_sections WHERE id = :id')->execute(['id' => $sectionId]);
+            }
+            if ($templateId > 0) {
+                $pdo->prepare('DELETE FROM criteria WHERE template_id = :tid')->execute(['tid' => $templateId]);
+                $pdo->prepare('DELETE FROM form_templates WHERE id = :id')->execute(['id' => $templateId]);
+            }
+            if ($employeeId > 0) {
+                $pdo->prepare('DELETE FROM employees WHERE id = :id')->execute(['id' => $employeeId]);
+            }
         }
     }
 
