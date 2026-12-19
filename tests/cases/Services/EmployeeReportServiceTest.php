@@ -24,19 +24,27 @@ class EmployeeReportServiceTest extends TestCase
         $db->beginTransaction();
 
         try {
-            [$employeeId, $templateId, $userId] = $this->createEmployeeFixture($db);
-            $this->insertEvaluation($db, $employeeId, $templateId, $userId, 'annual', '2023-04-10', 95, null, null);
-            $this->insertEvaluation($db, $employeeId, $templateId, $userId, 'course', '2023-08-12', 85, null, null);
-            $this->insertEvaluation($db, $employeeId, $templateId, $userId, 'workshop', '2025-02-20', 75, null, null);
-            $this->insertEvaluation($db, $employeeId, $templateId, $userId, 'periodic', '2025-04-20', null, 'جيد جدًا', 4);
-            $this->insertEvaluation($db, $employeeId, $templateId, $userId, 'annual', '2024-01-01', 100, null, null, 'draft');
+            [$employeeId, , $userId] = $this->createEmployeeFixture($db);
+            // CD-040.6/BUG-H: النوع يُشتق من target_type لا من evaluation_type.
+            // الـ ENUM لا يحتوي 'annual'/'periodic'، لذا نبذر قالبًا لكل نوع متاح
+            // ونعتمد العقد الحالي: employee / course / workshop / skill.
+            $tplEmployee = $this->createTypedTemplate($db, 'employee');
+            $tplCourse   = $this->createTypedTemplate($db, 'employee_in_course');
+            $tplWorkshop = $this->createTypedTemplate($db, 'employee_in_workshop');
+            $tplSkill    = $this->createTypedTemplate($db, 'skill');
+
+            $this->insertEvaluation($db, $employeeId, $tplEmployee, $userId, 'annual', '2023-04-10', 95, null, null);
+            $this->insertEvaluation($db, $employeeId, $tplCourse, $userId, 'course', '2023-08-12', 85, null, null);
+            $this->insertEvaluation($db, $employeeId, $tplWorkshop, $userId, 'workshop', '2025-02-20', 75, null, null);
+            $this->insertEvaluation($db, $employeeId, $tplSkill, $userId, 'periodic', '2025-04-20', null, 'جيد جدًا', 4);
+            $this->insertEvaluation($db, $employeeId, $tplEmployee, $userId, 'annual', '2024-01-01', 100, null, null, 'draft');
 
             $report = (new EmployeeReportService($db))->getProfileReport($employeeId);
 
             $this->assertSame(4, count($report['records']));
             $this->assertEquals(5.0, $report['grading_scale_max_value']);
-            $this->assertEquals(95.0, $report['averages']['annual']['average']);
-            $this->assertSame('ممتاز', $report['averages']['annual']['grade_label']);
+            $this->assertEquals(95.0, $report['averages']['employee']['average']);
+            $this->assertSame('ممتاز', $report['averages']['employee']['grade_label']);
             $this->assertEquals(85.0, $report['averages']['course']['average']);
             $this->assertEquals(75.0, $report['averages']['workshop']['average']);
             $this->assertNull($report['averages']['periodic']['average']);
@@ -77,6 +85,16 @@ class EmployeeReportServiceTest extends TestCase
         } finally {
             $db->rollBack();
         }
+    }
+
+    private function createTypedTemplate(Database $db, string $targetType): int
+    {
+        $db->query('INSERT INTO form_templates (template_name, target_type, evaluation_mode, is_active, version)
+                    VALUES (:name, :target, "numeric", 1, 1)');
+        $db->bind(':name', 'CD017-' . $targetType . '-' . bin2hex(random_bytes(3)));
+        $db->bind(':target', $targetType);
+        $db->execute();
+        return (int)$db->lastInsertId();
     }
 
     private function createEmployeeFixture(Database $db): array

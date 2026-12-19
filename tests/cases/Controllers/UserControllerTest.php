@@ -32,6 +32,25 @@ class UserControllerTest extends TestCase
         );
     }
 
+    /** يضمن دور Admin نظامي اختباريًا (غائب في هذه البيئة) ويسجّله للتنظيف بالـ ID. */
+    private function ensureSystemAdminRole(): int
+    {
+        $db = $this->testDb();
+        $existing = (int)$db->query(
+            "SELECT id FROM roles WHERE name = 'Admin' AND is_system_role = 1 ORDER BY id LIMIT 1"
+        )->fetchColumn();
+        if ($existing > 0) {
+            return $existing;
+        }
+        $db->prepare("INSERT INTO roles (name, description, is_system_role)
+                      VALUES ('Admin', 'دور مؤقت لاختبارات المستخدمين', 1)")->execute();
+        $roleId = (int)$db->lastInsertId();
+        $this->seededRoleIds[] = $roleId;
+        $db->prepare('INSERT INTO role_permissions (role_id, permission_id) SELECT ?, id FROM permissions')
+           ->execute([$roleId]);
+        return $roleId;
+    }
+
     /** فاعل بدور Admin؛ صلاحياته تُحمَّل من البيانات (OOS-18: بلا تجاوز)، ويُعاد معرّفه. */
     private function seedActorAdmin(): int
     {
@@ -41,9 +60,9 @@ class UserControllerTest extends TestCase
                       VALUES (?, ?, ?, \'active\', 0)')
             ->execute([$name, $name . '@test.local', password_hash('Oos13#Actor1', PASSWORD_DEFAULT)]);
         $id = (int)$db->lastInsertId();
-        $db->prepare("INSERT INTO user_roles (user_id, role_id)
-                      VALUES (?, (SELECT id FROM roles WHERE name = 'Admin' AND is_system_role = 1 LIMIT 1))")
-            ->execute([$id]);
+        $adminRoleId = $this->ensureSystemAdminRole();
+        $db->prepare('INSERT INTO user_roles (user_id, role_id) VALUES (?, ?)')
+            ->execute([$id, $adminRoleId]);
         $this->seededUserIds[] = $id;
         return $id;
     }

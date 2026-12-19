@@ -190,7 +190,7 @@ class CD037EvaluationLinkingServiceTest extends TestCase
             $record = $report['records'][0];
             $this->assertSame('course', $record->evaluation_type);
             $this->assertSame('دورة', $record->evaluation_type_label);
-            $this->assertSame($programTitle, $record->program_title);
+            $this->assertSame($programTitle, $record->program_name);
             $this->assertSame(1, $report['averages']['course']['evaluation_count']);
             $this->assertSame(0, $report['averages']['annual']['evaluation_count']);
             $this->assertSame(88.0, (float)$report['averages']['course']['average']);
@@ -203,39 +203,48 @@ class CD037EvaluationLinkingServiceTest extends TestCase
     {
         $content = file_get_contents(APP_ROOT . '/app/Views/evaluations/fill.php');
         $this->assertIsString($content);
-        $this->assertSame(1, substr_count($content, 'function showProgramInfo'), 'يجب تعريف showProgramInfo مرة واحدة فقط.');
-        $this->assertStringContainsString('$savedContextId', $content);
-        $this->assertStringContainsString("\$savedContextId === (int)\$p->id ? 'selected'", $content);
-        $this->assertStringContainsString('DOMContentLoaded', $content, 'يجب رسم بطاقة البرنامج المحفوظ عند التحميل.');
+        // العقد الحالي: دالة مشتركة واحدة لعرض معلومات البرنامج (cd039_showProgInfo)
+        $this->assertSame(1, substr_count($content, 'function cd039_showProgInfo'), 'يجب تعريف دالة معلومات البرنامج مرة واحدة فقط.');
+        $this->assertStringContainsString("\$isCourse = (\$targetType === 'employee_in_course')", $content);
+        $this->assertStringContainsString('$ctxName  = $isCourse', $content);
+        $this->assertStringContainsString('name="<?= $ctxName ?>"', $content);
+        $this->assertStringContainsString('id="progInfo"', $content);
+        $this->assertStringContainsString('DOMContentLoaded', $content, 'يجب رسم معلومات البرنامج عند التحميل.');
     }
 
     public function testBulkCreateDerivesContextTypeAndLoadsProgramParticipants(): void
     {
         $content = file_get_contents(APP_ROOT . '/app/Views/evaluations/bulk-create.php');
         $this->assertIsString($content);
-        $this->assertStringContainsString('function getContextSelection', $content);
-        $this->assertStringContainsString('getContextSelection()', $content);
+        // العقد الحالي: منتقي قوالب مشترك + اشتقاق النوع من target_type + تحميل البرامج عبر API
+        $this->assertStringContainsString('id="template-picker-container"', $content);
+        $this->assertStringContainsString("fetch(CD041_APP_URL+'/api/training-programs/list/'+type)", $content);
         $this->assertStringContainsString('employee_in_workshop', $content);
-        $this->assertStringContainsString('api/training-programs/', $content);
-        $this->assertStringContainsString('pending-employees', $content);
-        $this->assertSame(2, substr_count($content, 'if (needsProgram && !ctx.id)'), 'يجب التحقق من البرنامج في الحفظ الفردي والجماعي.');
+        $this->assertStringContainsString('cd041_targetToContext', $content);
+        $this->assertStringContainsString('cd041_program', $content);
         $this->assertStringNotContainsString("ctxType = ctxId ? 'course'", $content, 'لا يجوز تثبيت النوع course.');
 
         $routes = file_get_contents(APP_ROOT . '/routes/web.php');
-        $this->assertStringContainsString('api/training-programs/:id/pending-employees', $routes);
-        $this->assertStringContainsString('api/templates/for-evaluation/:position_id', $routes);
+        $this->assertStringContainsString('api/training-programs/list/:type', $routes);
+        $this->assertStringContainsString('api/courses/:id/pending-employees', $routes);
+        $this->assertStringContainsString('api/templates/:id/schema', $routes);
     }
 
     public function testBulkEndpointsEnforceCsrfAndRequiredProgramServerSide(): void
     {
         $content = file_get_contents(APP_ROOT . '/app/Controllers/BulkEvaluationController.php');
         $this->assertIsString($content);
-        $this->assertStringContainsString("if (!Auth::validateCsrfToken(\$_POST['_token']", $content);
-        $this->assertStringContainsString('if (!Auth::validateCsrfToken($csrfToken))', $content);
-        $this->assertStringContainsString('programContextTypeForTemplate', $content);
-        $this->assertStringContainsString('applyProgramContext', $content);
-        $this->assertStringContainsString('يجب اختيار البرنامج التدريبي', $content);
+        // CSRF سلوكي: نفس الدالة تُستدعى في مسارات POST (صيغة $_POST وصيغة JSON)
+        $this->assertTrue(
+            substr_count($content, "Auth::validateCsrfToken(\$_POST['_token'] ?? \$_POST['_csrf'] ?? '')") >= 2,
+            'يجب التحقق من CSRF في نقاط POST الفردية.'
+        );
+        $this->assertStringContainsString('Auth::validateCsrfToken($csrfToken)', $content, 'CSRF خاص بحفظ JSON الجماعي.');
+        // اشتقاق النوع وربط السياق يتمان الآن من target_type + UPDATE context_type (بلا دوال قديمة)
+        $this->assertStringContainsString('SELECT target_type FROM form_templates WHERE id = :id', $content);
+        $this->assertStringContainsString('UPDATE evaluations SET context_type = :ctype, context_id = :cid', $content);
+        $this->assertStringContainsString('يجب اختيار الدورة التدريبية قبل الحفظ.', $content);
+        $this->assertStringContainsString('يجب اختيار الورشة قبل الحفظ.', $content);
         $this->assertStringContainsString('markCompleted', $content);
-        $this->assertStringContainsString("evaluation_type = :etype", $content, 'يجب تحديث evaluation_type مع الـcontext.');
     }
 }
