@@ -33,21 +33,32 @@ class EmployeeReportServiceEmpCodeTest extends TestCase
         $db = Database::getInstance();
         $db->beginTransaction();
         try {
-            [$employeeId, $templateId, $userId] = $this->createEmployeeFixture($db, 'CD020-VALID-001');
+            // CD-040.6/BUG-H: النوع يُشتق من form_templates.target_type، وقيمة 'annual'
+            // غير موجودة في الـ ENUM. نبذر قالبًا مخصصًا بدل الاعتماد على أول قالب،
+            // ونعتمد العقد الحالي: target_type='employee' ⇒ 'employee' (تقييم فردي عام).
+            $db->query('INSERT INTO form_templates (template_name, target_type, evaluation_mode, is_active, version)
+                        VALUES (:name, "employee", "numeric", 1, 1)');
+            $db->bind(':name', 'CD020-EmpCode-' . bin2hex(random_bytes(3)));
+            $db->execute();
+            $templateId = (int)$db->lastInsertId();
+
+            [$employeeId, , $userId] = $this->createEmployeeFixture($db, 'CD020-VALID-001', $templateId);
             $this->insertEvaluation($db, $employeeId, $templateId, $userId, 'annual', '2025-01-15', 90.0, null, null, 'completed');
             $report = (new EmployeeReportService($db))->getProfileReport($employeeId);
             $this->assertSame(1, count($report['records']));
-            $this->assertSame('annual', $report['records'][0]->evaluation_type);
+            $this->assertSame('employee', $report['records'][0]->evaluation_type);
             $this->assertEquals(90.0, (float)$report['records'][0]->final_score);
-            $this->assertSame(1, $report['averages']['annual']['evaluation_count']);
-            $this->assertEquals(90.0, $report['averages']['annual']['average']);
+            $this->assertSame(1, $report['averages']['employee']['evaluation_count']);
+            $this->assertEquals(90.0, $report['averages']['employee']['average']);
         } finally { $db->rollBack(); }
     }
 
-    private function createEmployeeFixture(Database $db, string $empCode): array
+    private function createEmployeeFixture(Database $db, string $empCode, ?int $templateId = null): array
     {
-        $db->query('SELECT id FROM form_templates ORDER BY id LIMIT 1');
-        $templateId = (int)$db->fetchColumn();
+        if ($templateId === null) {
+            $db->query('SELECT id FROM form_templates ORDER BY id LIMIT 1');
+            $templateId = (int)$db->fetchColumn();
+        }
         $db->query('SELECT id FROM users ORDER BY id LIMIT 1');
         $userId = (int)$db->fetchColumn();
         $this->assertTrue($templateId > 0 && $userId > 0);

@@ -14,9 +14,13 @@ class NotificationTest extends TestCase
     /** أسماء مستخدمين مؤقتة بُذرت خلال الاختبارات — تُنظَّف في tearDown */
     private array $seededUsernames = [];
 
+    /** معرّفات أدوار Admin مؤقتة بُذرت عند غيابها — تُنظَّف بالـ ID */
+    private array $seededRoleIds = [];
+
     public function tearDown(): void
     {
         $this->cleanupSeededUsers();
+        $this->cleanupSeededRoles();
         parent::tearDown();
     }
 
@@ -44,6 +48,46 @@ class NotificationTest extends TestCase
         $id = (int)$db->lastInsertId();
         $this->seededUsernames[] = $username;
         return $id;
+    }
+
+    /** يضمن دور Admin نظامي اختباريًا (غائب في هذه البيئة) ويسجّله للتنظيف بالـ ID. */
+    private function ensureSystemAdminRole(): int
+    {
+        $db = $this->testDb();
+        $existing = (int)$db->query(
+            "SELECT id FROM roles WHERE name = 'Admin' AND is_system_role = 1 ORDER BY id LIMIT 1"
+        )->fetchColumn();
+        if ($existing > 0) {
+            Auth::clearAdminRoleIdsCache();
+            return $existing;
+        }
+        $db->prepare("INSERT INTO roles (name, description, is_system_role)
+                      VALUES ('Admin', 'دور مؤقت لاختبارات الإشعارات', 1)")->execute();
+        $roleId = (int)$db->lastInsertId();
+        $this->seededRoleIds[] = $roleId;
+        $db->prepare('INSERT INTO role_permissions (role_id, permission_id) SELECT ?, id FROM permissions')
+           ->execute([$roleId]);
+        Auth::clearAdminRoleIdsCache();
+        return $roleId;
+    }
+
+    private function cleanupSeededRoles(): void
+    {
+        if ($this->seededRoleIds === [] || !db_available()) {
+            $this->seededRoleIds = [];
+            return;
+        }
+        try {
+            $db = $this->testDb();
+            $ph = implode(',', array_fill(0, count($this->seededRoleIds), '?'));
+            $db->prepare("DELETE FROM role_permissions WHERE role_id IN ({$ph})")->execute($this->seededRoleIds);
+            $db->prepare("DELETE FROM user_roles WHERE role_id IN ({$ph})")->execute($this->seededRoleIds);
+            $db->prepare("DELETE FROM roles WHERE id IN ({$ph})")->execute($this->seededRoleIds);
+        } catch (\Throwable $e) {
+            // التنظيف ثانوي — لا يُفشِل الاختبار
+        }
+        $this->seededRoleIds = [];
+        Auth::clearAdminRoleIdsCache();
     }
 
     private function seedNotification(int $userId, string $title, int $isRead = 0, string $type = 'info', ?string $relatedUrl = null, string $createdAt = '2026-09-21 10:00:00'): int
@@ -281,10 +325,10 @@ class NotificationTest extends TestCase
     {
         $this->skipIfDbUnavailable('بند 15');
         $admin = $this->seedUser('cd004_t15_staff');
-        $this->testDb()->prepare(
-            "INSERT INTO user_roles (user_id, role_id)
-             VALUES (?, (SELECT id FROM roles WHERE name = 'Admin' AND is_system_role = 1 LIMIT 1))"
-        )->execute([$admin]);
+        $adminRoleId = $this->ensureSystemAdminRole();
+        $this->testDb()->prepare('INSERT INTO user_roles (user_id, role_id) VALUES (?, ?)')
+            ->execute([$admin, $adminRoleId]);
+        Auth::clearAdminRoleIdsCache();
         Auth::notifyAdmins('cd004.احفظ.جديد', 'رسالة بند 15');
         $st = $this->testDb()->prepare("SELECT COUNT(*) FROM notifications
                                         WHERE user_id = ? AND title = 'cd004.احفظ.جديد' AND is_read = 0 AND type = 'warning'");

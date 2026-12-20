@@ -25,7 +25,7 @@ class CD042DuplicateSmokeTest extends TestCase
 
     public function testBulkSaveSkipsExisting(): void
     {
-        $this->login();
+        $creatorId = $this->login();
         $db = Database::getInstance();
         $pdo = $db->getPdo();
 
@@ -43,8 +43,8 @@ class CD042DuplicateSmokeTest extends TestCase
 
         $date = '2026-11-10';
         // create an existing evaluation for this employee/template/date
-        $pdo->prepare("INSERT INTO evaluations (template_id,status,evaluation_date,evaluation_type,evaluated_employee_id,employee_name,employee_code,branch_name,department_name,position_name,created_by_user_id) VALUES (?,?,?,'annual',?,'T','X','B','D','P',1)")
-            ->execute([$tplId,'completed',$date,$empId]);
+        $pdo->prepare("INSERT INTO evaluations (template_id,status,evaluation_date,evaluation_type,evaluated_employee_id,employee_name,employee_code,branch_name,department_name,position_name,created_by_user_id) VALUES (?,?,?,'annual',?,'T','X','B','D','P',?)")
+            ->execute([$tplId,'completed',$date,$empId,$creatorId]);
         $existingId = (int)$pdo->lastInsertId();
 
         // build JSON body via php://input simulation: set $_POST won't work (bulkSave reads php://input).

@@ -15,6 +15,13 @@ use App\Controllers\BulkEvaluationController;
 
 class DynamicBulkRenderingTest extends TestCase
 {
+    /** معرّفات الصفوف المُنشأة — تُنظَّف صراحةً بالـ ID بدل معاملة خارجية (تعارض مع saveSingle). */
+    private array $createdTemplateIds = [];
+    private array $createdCriterionIds = [];
+    private array $createdSectionIds = [];
+    private array $createdEmployeeIds = [];
+    private array $createdEvaluationIds = [];
+
     public function setUp(): void
     {
         parent::setUp();
@@ -52,11 +59,13 @@ class DynamicBulkRenderingTest extends TestCase
                        VALUES (:name, "employee", :mode, 1, 1)')
             ->execute(['name' => 'قالب CD024 ' . $stamp, 'mode' => $mode]);
         $templateId = (int)$pdo->lastInsertId();
+        $this->createdTemplateIds[] = $templateId;
 
         $pdo->prepare('INSERT INTO criteria (template_id, criterion_name, criterion_weight, order_index)
                        VALUES (:tid, "معيار CD024", 100, 1)')
             ->execute(['tid' => $templateId]);
         $criterionId = (int)$pdo->lastInsertId();
+        $this->createdCriterionIds[] = $criterionId;
 
         $sectionIds = [];
         foreach ($templateSections as $sec) {
@@ -72,7 +81,9 @@ class DynamicBulkRenderingTest extends TestCase
                     'opts' => $sec['opts'] ?? null,
                     'ord' => $sec['ord'] ?? 1,
                 ]);
-            $sectionIds[$sec['key']] = (int)$pdo->lastInsertId();
+            $sectionId = (int)$pdo->lastInsertId();
+            $sectionIds[$sec['key']] = $sectionId;
+            $this->createdSectionIds[] = $sectionId;
         }
 
         // موظف
@@ -81,6 +92,7 @@ class DynamicBulkRenderingTest extends TestCase
                        VALUES (:code, :name, 1, "complete")')
             ->execute(['code' => $empCode, 'name' => 'موظف CD024']);
         $employeeId = (int)$pdo->lastInsertId();
+        $this->createdEmployeeIds[] = $employeeId;
 
         // بناء $_POST بنتائج محددة لكل sectionId
         $creatorId = $this->fetchAnyUserId();
@@ -111,7 +123,9 @@ class DynamicBulkRenderingTest extends TestCase
         $resp = json_decode($raw, true);
         $this->assertTrue(is_array($resp), 'استجابة saveSingle ليست JSON: ' . substr($raw, 0, 200));
         $this->assertTrue(!empty($resp['success']), 'متوقع success=true. استجابة: ' . $raw);
-        return (int)$resp['evaluation_id'];
+        $evaluationId = (int)$resp['evaluation_id'];
+        $this->createdEvaluationIds[] = $evaluationId;
+        return $evaluationId;
     }
 
     private function fetchAnyUserId(): int
@@ -121,12 +135,43 @@ class DynamicBulkRenderingTest extends TestCase
         return (int)$db->fetchColumn();
     }
 
+    /** تنظيف صريح بالمعرفات المسجّلة فقط — بترتيب عكسي للاعتماديات، وبلا DELETE بشرط واسع. */
+    private function cleanupCreatedRows(): void
+    {
+        $pdo = Database::getInstance()->getPdo();
+        try {
+            foreach ($this->createdEvaluationIds as $id) {
+                $pdo->prepare('DELETE FROM evaluation_answers WHERE evaluation_id = ?')->execute([$id]);
+                $pdo->prepare('DELETE FROM evaluations WHERE id = ?')->execute([$id]);
+            }
+            if ($this->createdSectionIds !== []) {
+                $ph = implode(',', array_fill(0, count($this->createdSectionIds), '?'));
+                $pdo->prepare("DELETE FROM criteria_sections WHERE id IN ({$ph})")->execute($this->createdSectionIds);
+            }
+            foreach ($this->createdCriterionIds as $id) {
+                $pdo->prepare('DELETE FROM criteria WHERE id = ?')->execute([$id]);
+            }
+            foreach ($this->createdTemplateIds as $id) {
+                $pdo->prepare('DELETE FROM form_templates WHERE id = ?')->execute([$id]);
+            }
+            foreach ($this->createdEmployeeIds as $id) {
+                $pdo->prepare('DELETE FROM employees WHERE id = ?')->execute([$id]);
+            }
+        } catch (\Throwable $e) {
+            fwrite(STDERR, 'DynamicBulkRenderingTest cleanup: ' . $e->getMessage() . PHP_EOL);
+        }
+        $this->createdTemplateIds = [];
+        $this->createdCriterionIds = [];
+        $this->createdSectionIds = [];
+        $this->createdEmployeeIds = [];
+        $this->createdEvaluationIds = [];
+    }
+
     // ====================================================================
 
     public function testPercentageSectionStoresNormalizedScore(): void
     {
         $db = Database::getInstance();
-        $db->beginTransaction();
         $previousSession = $_SESSION;
 
         try {
@@ -146,14 +191,13 @@ class DynamicBulkRenderingTest extends TestCase
         } finally {
             $_SESSION = $previousSession;
             $_POST = [];
-            $db->rollBack();
+            $this->cleanupCreatedRows();
         }
     }
 
     public function testTextareaSectionStoresTextWithNullScore(): void
     {
         $db = Database::getInstance();
-        $db->beginTransaction();
         $previousSession = $_SESSION;
 
         try {
@@ -173,14 +217,13 @@ class DynamicBulkRenderingTest extends TestCase
         } finally {
             $_SESSION = $previousSession;
             $_POST = [];
-            $db->rollBack();
+            $this->cleanupCreatedRows();
         }
     }
 
     public function testOverallGradeSectionComputesFinalScoreFromScale(): void
     {
         $db = Database::getInstance();
-        $db->beginTransaction();
         $previousSession = $_SESSION;
 
         try {
@@ -216,7 +259,7 @@ class DynamicBulkRenderingTest extends TestCase
         } finally {
             $_SESSION = $previousSession;
             $_POST = [];
-            $db->rollBack();
+            $this->cleanupCreatedRows();
         }
     }
 

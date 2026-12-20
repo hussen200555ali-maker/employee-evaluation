@@ -46,14 +46,38 @@ class AuthTest extends TestCase
         return (int)$db->lastInsertId();
     }
 
+    /**
+     * يضمن دور Admin نظامي داخل الاختبار فقط: البيئة الحالية لا تحتوي هذا الدور،
+     * فيُبذر بمعرّف مسجَّل في $seededRoles ويُنظَّف في tearDown بالـ ID.
+     */
+    private function ensureSystemAdminRole(): int
+    {
+        $db = $this->testDb();
+        $existing = (int)$db->query(
+            "SELECT id FROM roles WHERE name = 'Admin' AND is_system_role = 1 ORDER BY id LIMIT 1"
+        )->fetchColumn();
+        if ($existing > 0) {
+            \App\Core\Auth::clearAdminRoleIdsCache();
+            return $existing;
+        }
+        $db->prepare("INSERT INTO roles (name, description, is_system_role)
+                      VALUES ('Admin', 'دور مؤقت لاختبارات المصادقة', 1)")->execute();
+        $roleId = (int)$db->lastInsertId();
+        $this->seededRoles[] = $roleId;
+        // Admin يحمل كل الصلاحيات (ترحيل CD-014) — السلوك نفسه يُبذر اختباريًا.
+        $db->prepare('INSERT INTO role_permissions (role_id, permission_id) SELECT ?, id FROM permissions')
+           ->execute([$roleId]);
+        \App\Core\Auth::clearAdminRoleIdsCache();
+        return $roleId;
+    }
+
     private function seedAdminUser(string $username): int
     {
         $id = $this->seedStatusUser($username, 'active');
         // بند 14: الدور يسند عبر البحث الديناميكي عن دور Admin النظامي (بدون معرّف صريح)
-        $this->testDb()->prepare(
-            "INSERT INTO user_roles (user_id, role_id)
-             VALUES (?, (SELECT id FROM roles WHERE name = 'Admin' AND is_system_role = 1 LIMIT 1))"
-        )->execute([$id]);
+        $adminRoleId = $this->ensureSystemAdminRole();
+        $this->testDb()->prepare('INSERT INTO user_roles (user_id, role_id) VALUES (?, ?)')
+            ->execute([$id, $adminRoleId]);
         return $id;
     }
 

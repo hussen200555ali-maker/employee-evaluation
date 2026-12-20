@@ -36,17 +36,26 @@ class RouterTest extends TestCase
 
     public function testUnknownRouteRenders404(): void
     {
-        $router = $this->makeRouter();
-        ob_start();
-        try {
-            $router->direct('no/such/route', 'GET');
-            $output = ob_get_clean();
-        } catch (Throwable $e) {
-            ob_end_clean();
-            throw $e;
-        }
-        $this->assertSame(404, http_response_code());
-        $this->assertStringContainsString('404', $output);
+        // تحقق سببي: في المشغّل الكامل تُطبع مخرجات الفئات السابقة قبل هذا
+        // الاختبار، فيرفض PHP CLI تعيين كود الاستجابة (headers already sent)
+        // ويُعيد 200 رغم أن ErrorController يضبط 404. نعزل الفحص في عملية
+        // فرعية نظيفة بلا مخرجات مسبقة — بلا أي تعديل على كود الإنتاج.
+        $script = $this->tempFile('php');
+        $boot = var_export(APP_ROOT . '/tests/bootstrap.php', true);
+        file_put_contents($script, '<?php
+require ' . $boot . ';
+$router = new \App\Core\Router();
+$router->get("hello", "Tests\Fixtures\HelloController@index");
+ob_start();
+$router->direct("no/such/route", "GET");
+$out = ob_get_clean();
+echo "ROUTE_CODE=" . http_response_code() . PHP_EOL;
+echo "ROUTE_HAS_404=" . (str_contains($out, "404") ? "1" : "0") . PHP_EOL;
+');
+        $res = $this->runCli([$script]);
+        $this->assertSame(0, $res['exit'], 'العملية الفرعية فشلت: ' . $res['stderr']);
+        $this->assertStringContainsString('ROUTE_CODE=404', $res['stdout'], 'يجب ضبط كود 404 للمسار غير المعروف.');
+        $this->assertStringContainsString('ROUTE_HAS_404=1', $res['stdout'], 'يجب عرض صفحة 404.');
     }
 
     public function testMissingControllerThrowsException(): void
