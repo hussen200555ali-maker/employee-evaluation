@@ -118,15 +118,15 @@
                     sections.forEach((section, index) => {
                         html += '<tr>';
                         if (index === 0) {
-                            html += `<td ${rowspan} class="align-middle"><strong>${criterion.name}</strong> (${parseFloat(criterion.weight).toFixed(1)}%)</td>`;
+                            html += `<td ${rowspan} class="align-middle"><strong>${criterion.name}</strong> (${parseFloat(criterion.weight).toFixed(2)}%)</td>`;
                         }
-                        html += `<td class="align-middle">${section.name} (${parseFloat(section.weight).toFixed(1)}%)</td>`;
+                        html += `<td class="align-middle">${section.name} (${parseFloat(section.weight).toFixed(2)}%)</td>`;
                         html += `<td class="align-middle">${getSectionTypeName(section.sectionType)}</td>`;
                         html += '</tr>';
                     });
                 } else {
                     html += `<tr>
-                                <td class="align-middle"><strong>${criterion.name}</strong> (${parseFloat(criterion.weight).toFixed(1)}%)</td>
+                                <td class="align-middle"><strong>${criterion.name}</strong> (${parseFloat(criterion.weight).toFixed(2)}%)</td>
                                 <td colspan="2" class="text-center text-muted">لا توجد أقسام في هذا المعيار</td>
                              </tr>`;
                 }

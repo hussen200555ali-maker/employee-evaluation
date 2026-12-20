@@ -47,6 +47,36 @@ class Auth {
         return $_SESSION['user_object'] ?? false;
     }
 
+    /** DIR-UAT-FIXES-PHASE2/3.1: هل تم تحديث user_object في هذا الطلب؟ (منع تكرار استعلام الاسم) */
+    private static $userRefreshedThisRequest = false;
+
+    /**
+     * DIR-UAT-FIXES-PHASE2/3.1 — إعادة جلب user_object من قاعدة البيانات.
+     * يحل مشكلة ظهور الاسم القديم في «حسابي»/الشريط الجانبي الناتج عن لقطة الجلسة.
+     * يُنفَّذ استعلام واحد فقط لكل طلب افتراضيًا؛ مرّر $force=true لإجبار التحديث.
+     * @return object|false
+     */
+    public static function refreshUser(bool $force = false) {
+        if (!self::check()) {
+            return false;
+        }
+        if (self::$userRefreshedThisRequest && !$force) {
+            return $_SESSION['user_object'] ?? false;
+        }
+        self::$userRefreshedThisRequest = true;
+        try {
+            $userModel = new User();
+            $fresh = $userModel->findById((int)self::id());
+            if ($fresh) {
+                $_SESSION['user_object'] = $fresh;
+            }
+        } catch (\Throwable $e) {
+            // لا نُسقط الطلب عند تعذّر التحديث — نُبقي آخر لقطة معروفة.
+            error_log('Auth::refreshUser فشل - ' . $e->getMessage());
+        }
+        return $_SESSION['user_object'] ?? false;
+    }
+
     /**
      * يقوم بتسجيل خروج المستخدم.
      */
@@ -363,9 +393,11 @@ class Auth {
     }
 
     /**
-     * إرسال إشعار (type=warning) إلى جميع مستخدمي دور Admin النشطين.
+     * إرسال إشعار (type=warning افتراضيًا) إلى جميع مستخدمي دور Admin النشطين.
+     * يُقبل اختياريًا نوع الإشعار ورابط متعلق يفتح مباشرة من الجرس أو صفحة الإشعارات.
+     * الأسبقية للنوع 'warning' حفاظًا على سلوك النداءات الحالية.
      */
-    public static function notifyAdmins(string $title, string $message): void {
+    public static function notifyAdmins(string $title, string $message, string $type = 'warning', ?string $relatedUrl = null): void {
         $roleIds = self::adminRoleIds();
         if ($roleIds === []) {
             return;
@@ -377,13 +409,15 @@ class Auth {
             }
             $in = implode(',', $ph);
             $db = \App\Core\Database::getInstance();
-            $db->query("INSERT INTO notifications (user_id, title, message, type, created_at)
-                        SELECT id, :title, :message, 'warning', NOW()
+            $db->query("INSERT INTO notifications (user_id, title, message, type, related_url, created_at)
+                        SELECT id, :title, :message, :type, :related_url, NOW()
                         FROM users
                         WHERE status = 'active'
                         AND id IN (SELECT ur.user_id FROM user_roles ur WHERE ur.role_id IN ($in))");
             $db->bind(':title', $title);
             $db->bind(':message', $message);
+            $db->bind(':type', $type);
+            $db->bind(':related_url', $relatedUrl);
             foreach ($roleIds as $i => $rid) {
                 $db->bind(':rid' . $i, $rid);
             }
@@ -545,6 +579,12 @@ class Auth {
     /** عدد كلمات المرور السابقة المرفوضة (نبذ التاريخ). */
     public const PASSWORD_POLICY_HISTORY = 3;
 
+    /** رسالة قاعدة التنوع — مرجع واحد للواجهة ورسائل التحقق. */
+    public const PASSWORD_POLICY_VARIETY_MESSAGE = 'يجب أن تتضمن كلمة المرور 3 من 4 أنواع على الأقل: حرف كبير، حرف صغير، رقم، رمز خاص.';
+
+    /** رسالة استبعاد الكلمات الشائعة — مرجع واحد للواجهة ورسائل التحقق. */
+    public const PASSWORD_POLICY_COMMON_MESSAGE = 'هذه الكلمة من القائمة الشائعة (أعلى 100) وغير مسموحة.';
+
     /** القائمة الشائعة (أعلى 100) — مطابقة بحالة الأمرّي (lowercase). */
     private const PASSWORD_POLICY_COMMON = [
         'password', '123456', '123456789', '12345678', '12345', 'qwerty', 'abc123',
@@ -572,9 +612,9 @@ class Auth {
     public static function passwordPolicyRules(): array {
         return [
             'min_length' => 'الطول الأدنى: ' . self::PASSWORD_POLICY_MIN_LENGTH . ' أحرف.',
-            'variety' => 'التنوع: 3 من 4 أنواع (حرف كبير، حرف صغير، رقم، رمز خاص).',
+            'variety' => self::PASSWORD_POLICY_VARIETY_MESSAGE,
             'history' => 'رفض آخر ' . self::PASSWORD_POLICY_HISTORY . ' كلمات مرور سابقة.',
-            'common' => 'الكلمات الأكثر شيوعًا (أعلى 100) غير مسموحة.',
+            'common' => self::PASSWORD_POLICY_COMMON_MESSAGE,
             'expiry' => 'لا انتهاء صلاحية تلقائي (بلا دورة إجبارية للاستبدال).',
             'upgrade' => 'خارطة ترقية مستقبلية: NIST Breached Passwords عند توفرها + MFA (في A1).',
         ];
@@ -657,11 +697,11 @@ class Auth {
         if (preg_match('/[0-9]/', $pwd)) { $categories++; }
         if (preg_match('/[^A-Za-z0-9]/', $pwd)) { $categories++; }
         if ($categories < 3) {
-            $errors[] = 'يجب أن تتضمن كلمة المرور 3 من 4 أنواع على الأقل: حرف كبير، حرف صغير، رقم، رمز خاص.';
+            $errors[] = self::PASSWORD_POLICY_VARIETY_MESSAGE;
         }
 
         if (in_array(strtolower($pwd), self::PASSWORD_POLICY_COMMON, true)) {
-            $errors[] = 'هذه الكلمة من القائمة الشائعة (أعلى 100) وغير مسموحة.';
+            $errors[] = self::PASSWORD_POLICY_COMMON_MESSAGE;
         }
 
         if ($userId !== null && $userId > 0 && self::passwordReusedRecently($userId, $pwd)) {

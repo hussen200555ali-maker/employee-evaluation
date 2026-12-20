@@ -90,6 +90,10 @@ class Evaluation extends Model {
      * @return mixed - ID ط§ظ„طھظ‚ظٹظٹظ… ط§ظ„ط¬ط¯ظٹط¯ ط¹ظ†ط¯ ط§ظ„ظ†ط¬ط§ط­, ط£ظˆ false ط¹ظ†ط¯ ط§ظ„ظپط´ظ„.
      */
      public function create($data) {
+        // DIR-UAT-FIXES-PHASE2/1.2: لا يُرسل 0 إلى evaluator_employee_id — القيمة NULL عند عدم الربط.
+        $data['evaluator_employee_id'] = (!empty($data['evaluator_employee_id']) && (int)$data['evaluator_employee_id'] > 0)
+            ? (int)$data['evaluator_employee_id']
+            : null;
         $isUnit = !empty($data['entity_type']) && in_array($data['entity_type'], ['branch','department','course','workshop']);
         if ($isUnit) {
             $sql = "INSERT INTO evaluations (
@@ -262,13 +266,23 @@ class Evaluation extends Model {
                     // --- منطق حساب الدرجة الموحدة (normalized_score) ---
                     $normalizedScore = 0.0;
 
-                    if ($evalType === 'numeric') {
-                        $max = (float)($section['max_value'] ?? 100);
-                        $min = (float)($section['min_value'] ?? 0);
+                    if ($evalType === 'numeric' || $evalType === 'percentage') {
+                        // CD-043 v40: النسبة المئوية تخضع لنطاقها المخصص (الافتراضي 0..100) مثل النumeric،
+                        // تحقيقاً للتطابق مع EvaluationCalculator و EvaluationExcelService::normalize().
+                        $maxRaw = $section['max_value'] ?? null;
+                        $minRaw = $section['min_value'] ?? null;
+                        $max = ($maxRaw === null || $maxRaw === '') ? 100.0 : (float)$maxRaw;
+                        $min = ($minRaw === null || $minRaw === '') ? 0.0 : (float)$minRaw;
                         if ($max > $min) {
+                            // CD-043 v41: تقصّ القيمة الخام إلى النطاق المسموح قبل التخزين،
+                            // حتى لو تجاوزت الواجهة (POST مباشر/عميل قديم). النطاق القديم غير الصالح لا يُقصّ.
+                            if (is_numeric($answerValue)) {
+                                $clamped = max($min, min($max, (float)$answerValue));
+                                if ($clamped !== (float)$answerValue) { $answerValue = (string)$clamped; }
+                            }
                             $normalizedScore = (((float)$answerValue - $min) / ($max - $min)) * 100;
                         }
-                    } elseif ($evalType === 'grade' || $evalType === 'percentage') {
+                    } elseif ($evalType === 'grade') {
                         $normalizedScore = (float)$answerValue;
                     } elseif ($evalType === 'boolean') {
                         // CD-040.2: boolean yes(1) → 100, no(0) → 0 (was left at 0.0)
@@ -383,63 +397,10 @@ class Evaluation extends Model {
      * =================================================================
      */
     public function calculateFinalScore($evaluationId) {
-        // 1. ط¬ظ„ط¨ ط¨ظٹط§ظ†ط§طھ ط§ظ„طھظ‚ظٹظٹظ… ط§ظ„ط£ط³ط§ط³ظٹط©
-        $evaluation = $this->findById($evaluationId);
-        if (!$evaluation) return null;
-
-        // 2. ط¬ظ„ط¨ ظ‡ظٹظƒظ„ ط§ظ„ظ‚ط§ظ„ط¨
-        $templateModel = new \App\Models\Template();
-        $template = $templateModel->getTemplateWithStructure($evaluation->template_id);
-        if (!$template) return null;
-        if (($template['evaluation_mode'] ?? 'numeric') === 'descriptive') {
-            // CD-023: الدرجة النهائية = القيمة الرقمية للتقدير العام المختار
-            return $this->calculateDescriptiveScore($evaluationId, $template);
-        }
-
-        // 3. ط¬ظ„ط¨ ط§ظ„ط¥ط¬ط§ط¨ط§طھ ظ…ط¹ ط§ظ„ط¯ط±ط¬ط§طھ ط§ظ„ظ…ظˆط­ط¯ط© ط§ظ„ظ…ط­ظپظˆط¸ط©
-        $this->db->query("SELECT section_id, normalized_score FROM evaluation_answers WHERE evaluation_id = :id");
-        $this->db->bind(':id', $evaluationId);
-        $answers = $this->db->fetchAll(\PDO::FETCH_KEY_PAIR); // [section_id => normalized_score]
-
-        if (empty($answers)) return 0.0;
-
-        // 4. ط¨ط¯ط، ط¹ظ…ظ„ظٹط© ط§ظ„ط­ط³ط§ط¨
-        $totalScore = 0.0;
-
-        foreach ($template['criteria'] as $criterion) {
-            $criterionScore = 0.0;
-            
-            foreach ($criterion['sections'] as $section) {
-                // CD-023: تخطّي الأقسام النصية والتقدير العام (لا تشارك في الحساب الرقمي)
-                $sectionType = $section['evaluation_type'] ?? 'percentage';
-                if (in_array($sectionType, ['textarea', 'text', 'overall_grade'], true)) {
-                    continue;
-                }
-                $sectionId = $section['id'];
-                // ط¬ظ„ط¨ ط§ظ„ط¯ط±ط¬ط© ط§ظ„ظ…ظˆط­ط¯ط© ظ…ط¨ط§ط´ط±ط© ظ…ظ† ظ‚ط§ط¹ط¯ط© ط§ظ„ط¨ظٹط§ظ†ط§طھ
-                $normalizedScore = (float)($answers[$sectionId] ?? 0);
-                
-                // طھط·ط¨ظٹظ‚ ظˆط²ظ† ط§ظ„ظ‚ط³ظ…
-                $sectionWeight = (float)($section['section_weight'] ?? 0);
-                $criterionScore += ($normalizedScore * $sectionWeight / 100.0);
-            }
-
-            // طھط·ط¨ظٹظ‚ ظˆط²ظ† ط§ظ„ظ…ط¹ظٹط§ط±
-            $criterionWeight = (float)($criterion['criterion_weight'] ?? 0);
-            $totalScore += ($criterionScore * $criterionWeight / 100.0);
-        }
-
-        // طھظ‚ط±ظٹط¨ ط§ظ„ظ†طھظٹط¬ط© ط§ظ„ظ†ظ‡ط§ط¦ظٹط© ظ„ط£ظ‚ط±ط¨ ظ…ظ†ط²ظ„طھظٹظ† ط¹ط´ط±ظٹطھظٹظ†
-        return round($totalScore, 2);
+        // CD-043 P4: مفوّض إلى EvaluationCalculator (المحرك الموحّد) — parity 100%.
+        return \App\Services\EvaluationCalculator::calculate((int) $evaluationId);
     }
 
-    /**
-     * CD-023: حساب الدرجة النهائية للقالب الوصفي.
-     * يجد قسم "التقدير العام"، يقرأ الإجابة (grade_label)، ويحوّلها إلى
-     * قيمتها الرقمية من grading_scales.
-     *
-     * @return float|null  القيمة الرقمية أو null إن لم تُوجد إجابة
-     */
     private function calculateDescriptiveScore(int $evaluationId, array $template): ?float {
         // CD-040.3: اقرأ grade_label من جدول evaluations مباشرة (لا من evaluation_answers)
         // CD-040.3.1: اسم العمود الفعلي final_grade_label (لا grade_label)
@@ -572,6 +533,7 @@ public function getAnnualSummaryWithActualDate($employeeId) {
     public function getTypeBreakdown($employeeId) {
         $sql = "SELECT
                     CASE
+                        WHEN t.target_type = 'employee' THEN 'employee'
                         WHEN t.target_type = 'skill' THEN 'skill'
                         WHEN t.target_type IN ('employee_in_workshop','workshop') THEN 'workshop'
                         WHEN t.target_type IN ('employee_in_course','course') THEN 'course'
@@ -1384,6 +1346,22 @@ public function isTemplateInUse($templateId) {
     
     // ط¥ط°ط§ ظƒط§ظ† ط¹ط¯ط¯ ط§ظ„طھظ‚ظٹظٹظ…ط§طھ ط§ظ„طھظٹ طھط³طھط®ط¯ظ… ظ‡ط°ط§ ط§ظ„ظ‚ط§ظ„ط¨ ط£ظƒط¨ط± ظ…ظ† طµظپط±طŒ ظپظ‡ط°ط§ ظٹط¹ظ†ظٹ ط£ظ†ظ‡ ظ…ط³طھط®ط¯ظ….
     return ($result && $result->count > 0);
+}
+
+/**
+ * DIR-TEMPLATE-BUILDER-COMPREHENSIVE-FIX-V1.0/1.4:
+ * القفل ينطبق فقط على القوالب المستخدمة في تقييمات مكتملة (approved/completed).
+ */
+public function hasCompletedEvaluationsForTemplate($templateId): bool {
+    $this->db->query(
+        "SELECT COUNT(id) as count
+         FROM evaluations
+         WHERE template_id = :template_id
+           AND status IN ('approved', 'completed')"
+    );
+    $this->db->bind(':template_id', $templateId);
+    $result = $this->db->fetch();
+    return ($result && (int)$result->count > 0);
 }
 
 /**

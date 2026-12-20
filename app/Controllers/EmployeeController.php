@@ -12,8 +12,10 @@ use App\Models\Department;
 use App\Core\Audit;
 use App\Core\Flash;
 use App\Models\Evaluation;
+use App\Models\Template;
 use App\Services\EmployeeReportService;
 use App\Services\ReportSnapshotService;
+use App\Services\EvaluatorResolver;
 
 /**
  * EmployeeController
@@ -127,7 +129,8 @@ class EmployeeController extends Controller {
             'branches' => $branchModel->getAll(),
             'departments' => $departmentModel->getAll(),
             'managers' => $employeeModel->getAll(),
-            'positions' => $positionModel->getAll()
+            'positions' => $positionModel->getAll(),
+            'templatePickerData' => (new Template())->getActiveEmployeeTemplatesForPicker()
         ];
         $this->view('employees/create', $data);
     }
@@ -202,10 +205,23 @@ class EmployeeController extends Controller {
 
         if ($action === 'save_and_evaluate') {
             // --- منطق الحفظ والتقييم ---
+            // DIR-UAT-FIXES-PHASE2/1.2: مقيّم مركزي — لا 0، وربط اختياري أو نص حر.
+            $postedEvaluatorId = (int)($_POST['evaluator_employee_id'] ?? 0);
+            if ($postedEvaluatorId < 1) {
+                $postedEvaluatorId = EvaluatorResolver::currentUserEmployeeId((int)Auth::id()) ?? 0;
+            }
+            $resolvedEvaluator = EvaluatorResolver::resolve($postedEvaluatorId, '', '');
+            if ($resolvedEvaluator['error'] !== null) {
+                Flash::set('تم حفظ الموظف، ولكن تعذّر بدء التقييم: ' . $resolvedEvaluator['error'], 'error');
+                header('Location: ' . APP_URL . '/employees');
+                exit();
+            }
             $evaluationData = [
                 'template_id' => (int)$_POST['template_id'],
                 'evaluated_employee_id' => $newEmployeeId,
-                'evaluator_employee_id' => (int)$_POST['evaluator_employee_id'],
+                'evaluator_employee_id' => $resolvedEvaluator['employee_id'],
+                'evaluator_name' => $resolvedEvaluator['name'],
+                'evaluator_title' => $resolvedEvaluator['title'],
                 'evaluation_date' => $_POST['evaluation_date'],
                 'created_by_user_id' => Auth::id(),
             ];
@@ -268,7 +284,7 @@ class EmployeeController extends Controller {
             'branches' => $branchModel->getAll(),
             'departments' => $departmentModel->getAll(),
             'managers' => $employeeModel->getAll(),
-            'positions' => $positionModel->getAll() // جلب المناصب
+            'positions' => $positionModel->getAll()
         ];
 
         $this->view('employees/edit', $data);

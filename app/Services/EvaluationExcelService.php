@@ -2,6 +2,8 @@
 declare(strict_types=1);
 namespace App\Services;
 use App\Core\Database;
+use App\Services\Excel\EmployeeMatcher;
+use App\Services\Excel\ExcelTemplateBuilder;
 use PDO;
 use PhpOffice\PhpSpreadsheet\Cell\DataValidation;
 use PhpOffice\PhpSpreadsheet\IOFactory;
@@ -18,303 +20,45 @@ use RuntimeException;
 final class EvaluationExcelService
 {
     private const MAX_FILE_SIZE = 20 * 1024 * 1024;
-    private const DEFAULT_MAX_ROWS = 100;
     private const MAX_ROWS_LIMIT = 2000;
-    private const MAX_ROWS = 100;
-    private const SHEET_NAME = 'التقييمات';
-    private const LOOKUP_SHEET = '__lookup';
-    private const SHEET_PASSWORD = 'local-evaluation-single';
+        private const SHEET_NAME = 'التقييمات';
     private Database $database;
+    private ExcelTemplateBuilder $builder;
     public function __construct(?Database $database = null)
     {
         $this->database = $database ?? Database::getInstance();
+        $this->builder = new ExcelTemplateBuilder($this->database);
     }
-    public function buildTemplate(int $templateId, int $evaluatorEmployeeId, ?int $branchId = null, ?int $departmentId = null, int $maxRows = 100, ?string $mode = null, ?array $prefillIds = null): Spreadsheet
+
+    /**
+     * CD-043: بناء قالب Excel عبر ExcelTemplateBuilder (مصدر الحقيقة الوحيد).
+     * الخيارات المدعومة: mode=prefill|empty، prefill_strategy=blank|org|previous_evals|executing،
+     * program_id، program_title، executing_branch_id، executing_department_id،
+     * scope (A7: نطاق المستخدم المُحلَّل في الخادم)، prefill_ids.
+     */
+    public function buildTemplate(int $templateId, int $evaluatorEmployeeId, ?int $branchId = null, ?int $departmentId = null, int $maxRows = 100, array $options = []): Spreadsheet
     {
-        $maxRows = max(1, min($maxRows, self::MAX_ROWS_LIMIT));
-        if ($maxRows > self::DEFAULT_MAX_ROWS && $maxRows <= self::MAX_ROWS_LIMIT) {
-        }
-        $template = $this->getTemplateOrFail($templateId);
-        $sections = $this->getSectionsOrdered($templateId);
-        if ($sections === []) {
-            throw new RuntimeException('القالب المحدد لا يحتوي على أي بنود تقييم.');
-        }
-        $branches = $this->getBranchNames();
-        $departments = $this->getDepartmentNames();
-        $evaluatorInfo = $this->getEvaluatorInfo($evaluatorEmployeeId);
-        $book = new Spreadsheet();
-        $sheet = $book->getActiveSheet();
-        $sheet->setTitle(self::SHEET_NAME);
-        $sheet->setRightToLeft(true);
-        $sheet->getDefaultRowDimension()->setRowHeight(18);
-        $targetType = $template['target_type'] ?? 'employee';
-        if ($targetType === 'course') {
-            $fixedHeaders = ['عنوان الدورة *', 'الفرع', 'القسم', 'تاريخ البداية', 'تاريخ النهاية'];
-            $fixedCount = 5;
-            $instruction = 'كل صف = دورة واحدة. العنوان إلزامي + الفرع أو القسم أحدهما إلزامي. حتى ' . $maxRows . ' دورة.';
-        } elseif ($targetType === 'workshop') {
-            $fixedHeaders = ['عنوان الورشة *', 'الفرع', 'القسم', 'تاريخ البداية', 'تاريخ النهاية'];
-            $fixedCount = 5;
-            $instruction = 'كل صف = ورشة واحدة. العنوان إلزامي + الفرع أو القسم أحدهما إلزامي. حتى ' . $maxRows . ' ورشة.';
-        } elseif ($targetType === 'unit') {
-            $fixedHeaders = ['نوع الوحدة *', 'رمز الوحدة *', 'الفترة *', 'الفرع', 'القسم'];
-            $fixedCount = 5;
-            $instruction = 'كل صف = وحدة واحدة (فرع/قسم) مع فترة. النوع (branch/department) + الرمز (اسم الفرع/القسم) + الفترة (YYYY-MM أو schedule_id) إلزامي. حتى ' . $maxRows . ' وحدة.';
-        } elseif (in_array($targetType, ['employee_in_course','employee_in_workshop'], true)) {
-            $fixedHeaders = ['الرقم الوظيفي *', 'الاسم الكامل *', 'معرف السياق *', 'الفرع', 'القسم'];
-            $fixedCount = 5;
-            $ctx = $targetType === 'employee_in_course' ? 'الدورة' : 'الورشة';
-            $instruction = 'كل صف = موظف داخل '.$ctx.'. الرقم أو الاسم + معرف '.$ctx.' إلزامي. حتى ' . $maxRows . ' صف.';
-        } else {
-            $fixedHeaders = ['الرقم الوظيفي *', 'الاسم الكامل *', 'الصفة أو الكنية', 'الفرع *', 'القسم *'];
-            $fixedCount = 5;
-            $instruction = 'كل صف = موظف واحد + تقييم واحد. الرقم الوظيفي أو الاسم الكامل أحدهما إلزامي. التاريخ YYYY-MM-DD أو DD-MM-YYYY وليس مستقبلاً. الأعمدة الصفراء للتحرير فقط. حتى ' . $maxRows . ' موظف.';
-        }
-        // Build grouped criteria (must happen before expanded columns)
-        $grouped = [];
-        foreach ($sections as $section) {
-            $cName = $section['criterion_name'];
-            if (!isset($grouped[$cName])) {
-                $grouped[$cName] = ['weight' => $section['criterion_weight'], 'sections' => []];
-            }
-            $grouped[$cName]['sections'][] = $section;
-        }
-        // CD-042.1 (forward-fix): adjacent criteria columns only (no interleaved notes columns).
-        // Per-criterion notes are intentionally NOT emitted; general notes live in the tail.
-        // A separate future CD will add end-to-end per-criterion notes if required.
-        $expandedCols = []; // each: ['kind'=>'section', 'section'=>array, 'criterion'=>string]
-        foreach ($grouped as $cName => $group) {
-            foreach ($group['sections'] as $section) {
-                $expandedCols[] = ['kind' => 'section', 'section' => $section, 'criterion' => $cName];
-            }
-        }
-        $expandedCount = count($expandedCols);
-        // Map: section index => actual column number (1-based, starting after fixed headers)
-        $sectionColMap = []; // sectionIdx => colNumber
-        $secIdx = 0;
-        $colOffset = 0;
-        foreach ($expandedCols as $ec) {
-            $colOffset++;
-            if ($ec['kind'] === 'section') {
-                $sectionColMap[$secIdx] = $fixedCount + $colOffset;
-                $secIdx++;
-            }
-        }
-        $tailCount = 4;
-        $colCount = $fixedCount + $expandedCount + $tailCount;
-        $lastCol = $this->colLetter($colCount);
-        $helperColIdx = $colCount + 1;
-        $helperCol = $this->colLetter($helperColIdx);
-        $titleText = 'قالب استيراد التقييم — ' . $template['template_name'] . ' [' . $targetType . '] | معرف القالب: ' . $templateId . ' | المقيّم: ' . $evaluatorEmployeeId . ' | الحد: ' . $maxRows;
-        $sheet->setCellValue('A1', $titleText);
-        $sheet->mergeCells('A1:' . $lastCol . '1');
-        $sheet->getStyle('A1')->getFont()->setBold(true)->setSize(11)->getColor()->setRGB('0F5B50');
-        $sheet->getStyle('A1')->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER)->setVertical(Alignment::VERTICAL_CENTER);
-        $sheet->getStyle('A1')->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('E8F5E9');
-        $sheet->getRowDimension(1)->setRowHeight(26);
-        $sheet->setCellValue('A2', $instruction);
-        $sheet->mergeCells('A2:' . $lastCol . '2');
-        $sheet->getStyle('A2')->getFont()->setItalic(true)->setSize(8)->getColor()->setRGB('555555');
-        $sheet->getStyle('A2')->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER)->setWrapText(true);
-        $sheet->getRowDimension(2)->setRowHeight(22);
-        // grouped already built above (before expanded columns)
-        // fixedHeaders already defined above
-        foreach ($fixedHeaders as $idx => $header) {
-            $col = $this->colLetter($idx + 1);
-            $sheet->setCellValue($col . '3', $header);
-            $sheet->mergeCells($col . '3:' . $col . '4');
-        }
-        $sheet->getStyle('A3:E4')->getFont()->setBold(true)->getColor()->setRGB('FFFFFF');
-        $sheet->getStyle('A3:E4')->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('0F5B50');
-        $sheet->getStyle('A3:E4')->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER)->setVertical(Alignment::VERTICAL_CENTER)->setWrapText(true);
-        $sheet->getStyle('A3:E4')->getBorders()->getAllBorders()->setBorderStyle(Border::BORDER_THIN)->getColor()->setRGB('0F5B50');
-        $currentCol = $fixedCount + 1; // 6
-        $sectionHints = [];
-        $prevCriterion = null;
-        $groupStartCol = $currentCol;
-        foreach ($expandedCols as $ec) {
-            $cName = $ec['criterion'];
-            if ($prevCriterion !== null && $cName !== $prevCriterion) {
-                // Close previous criterion group
-                $this->writeCriterionHeader($sheet, $groupStartCol, $currentCol - 1, $prevCriterion, (float) $grouped[$prevCriterion]['weight']);
-                $groupStartCol = $currentCol;
-            }
-            $col = $this->colLetter($currentCol);
-            if ($ec['kind'] === 'section') {
-                $section = $ec['section'];
-                $typeLabel = $this->typeLabel($section['evaluation_type']);
-                $sectionLabel = $section['section_name'] . ' [' . $typeLabel . ']';
-                $sheet->setCellValue($col . '4', $sectionLabel);
-                $sectionHints[$col] = $this->sectionHint($section);
-            } else {
-                // Notes column
-                $section = $ec['section'];
-                $notesReq = (int)($section['notes_required'] ?? 0);
-                $notesLabel = 'ملاحظة' . ($notesReq ? ' *' : '');
-                $sheet->setCellValue($col . '4', $notesLabel);
-                $sectionHints[$col] = $notesReq ? 'ملاحظة إلزامية' : 'ملاحظة اختيارية';
-            }
-            $prevCriterion = $cName;
-            $currentCol++;
-        }
-        // Close last criterion group
-        if ($prevCriterion !== null) {
-            $this->writeCriterionHeader($sheet, $groupStartCol, $currentCol - 1, $prevCriterion, (float) $grouped[$prevCriterion]['weight']);
-        }
-        $secHeaderStart = $this->colLetter($fixedCount + 1);
-        $secHeaderEnd = $this->colLetter($fixedCount + $expandedCount);
-        $sheet->getStyle($secHeaderStart . '4:' . $secHeaderEnd . '4')->getFont()->setBold(true)->setSize(8)->getColor()->setRGB('0F5B50');
-        $sheet->getStyle($secHeaderStart . '4:' . $secHeaderEnd . '4')->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('D1E7DD');
-        $sheet->getStyle($secHeaderStart . '4:' . $secHeaderEnd . '4')->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER)->setVertical(Alignment::VERTICAL_CENTER)->setWrapText(true);
-        $sheet->getStyle($secHeaderStart . '4:' . $secHeaderEnd . '4')->getBorders()->getAllBorders()->setBorderStyle(Border::BORDER_THIN)->getColor()->setRGB('0F5B50');
-        $sheet->getStyle($secHeaderStart . '3:' . $lastCol . '3')->getBorders()->getAllBorders()->setBorderStyle(Border::BORDER_THIN)->getColor()->setRGB('0F5B50');
-        $tailHeaders = ['ملاحظة عامة', 'تاريخ التقييم *', 'مسؤول التقييم *', 'الصفة'];
-        $tailStartCol = $fixedCount + 1 + $expandedCount;
-        foreach ($tailHeaders as $idx => $h) {
-            $col = $this->colLetter($tailStartCol + $idx);
-            $sheet->setCellValue($col . '3', $h);
-            $sheet->mergeCells($col . '3:' . $col . '4');
-        }
-        $tailRange = $this->colLetter($tailStartCol) . '3:' . $lastCol . '4';
-        $sheet->getStyle($tailRange)->getFont()->setBold(true)->getColor()->setRGB('FFFFFF');
-        $sheet->getStyle($tailRange)->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('374151');
-        $sheet->getStyle($tailRange)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER)->setVertical(Alignment::VERTICAL_CENTER)->setWrapText(true);
-        $sheet->getStyle($tailRange)->getBorders()->getAllBorders()->setBorderStyle(Border::BORDER_THIN)->getColor()->setRGB('0F5B50');
-        if ($targetType === 'course') {
-            $hintRow = ['اسم الدورة (نص حر)','اختر من القائمة','اختر من القائمة','YYYY-MM-DD','YYYY-MM-DD'];
-        } elseif ($targetType === 'workshop') {
-            $hintRow = ['اسم الورشة (نص حر)','اختر من القائمة','اختر من القائمة','YYYY-MM-DD','YYYY-MM-DD'];
-        } elseif ($targetType === 'unit') {
-            $hintRow = ['branch أو department','اسم الفرع/القسم','YYYY-MM أو schedule_id','اختر من القائمة','اختر من القائمة'];
-        } elseif (in_array($targetType, ['employee_in_course','employee_in_workshop'], true)) {
-            $hintRow = ['رمز الموظف','الاسم الكامل','معرف السياق (رقم الدورة/الورشة)','اختر من القائمة','اختر من القائمة'];
-        } else {
-            $hintRow = ['رمز فريد — أو اتركه واملأ الاسم','الاسم الكامل — أو اتركه واملأ الرمز','اختياري','اختر من القائمة','اختر من القائمة'];
-        }
-        for ($i = $fixedCount + 1; $i < $tailStartCol; $i++) {
-            $col = $this->colLetter($i);
-            $hintRow[] = $sectionHints[$col] ?? 'نص حر';
-        }
-        $hintRow[] = 'نص حر حتى 4000 حرف';
-        $hintRow[] = 'YYYY-MM-DD أو DD-MM-YYYY مثال 2026-05-20 أو 20-05-2026';
-        $hintRow[] = 'يُملأ تلقائياً — قابل للتعديل';
-        $hintRow[] = 'صفة المقيّم';
-        $sheet->fromArray($hintRow, null, 'A5');
-        $sheet->getStyle('A5:' . $lastCol . '5')->getFont()->setSize(7)->setItalic(true)->getColor()->setRGB('6B7280');
-        $sheet->getStyle('A5:' . $lastCol . '5')->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
-        $sheet->getStyle('A5:' . $lastCol . '5')->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('F3F4F6');
-        $dataStartRow = 6;
-        $dataEndRow = $dataStartRow + $maxRows - 1;
-        $sheet->getStyle('A' . $dataStartRow . ':' . $lastCol . $dataEndRow)->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('FFF9C4');
-        $sheet->getStyle('A' . $dataStartRow . ':' . $lastCol . $dataEndRow)->getProtection()->setLocked(Protection::PROTECTION_UNPROTECTED);
-        $sheet->getStyle('A' . $dataStartRow . ':' . $lastCol . $dataEndRow)->getBorders()->getAllBorders()->setBorderStyle(Border::BORDER_THIN)->getColor()->setRGB('E5E7EB');
-        $sheet->getStyle('A1:' . $lastCol . '5')->getProtection()->setLocked(Protection::PROTECTION_PROTECTED);
-        $sheet->getColumnDimension($helperCol)->setVisible(false);
-        $sheet->setCellValue($helperCol . '5', 'branch_id_helper');
-        for ($r = $dataStartRow; $r <= $dataEndRow; $r++) {
-            $sheet->setCellValue($helperCol . $r, '=IF(D' . $r . '="","",IFERROR(INDEX(' . self::LOOKUP_SHEET . '!$A:$A,MATCH(D' . $r . ',' . self::LOOKUP_SHEET . '!$B:$B,0)),""))');
-        }
-        $sheet->getStyle($helperCol . $dataStartRow . ':' . $helperCol . $dataEndRow)->getProtection()->setLocked(Protection::PROTECTION_PROTECTED);
-        $this->buildLookupSheet($book);
-        if (in_array($targetType, ['employee','employee_in_course','employee_in_workshop','skill'], true)) {
-            $prefill = $this->getPrefillEmployees($branchId, $departmentId, $maxRows);
-            $rowIdx = $dataStartRow;
-            foreach ($prefill as $emp) {
-                if ($rowIdx > $dataEndRow) break;
-                $sheet->setCellValue('A' . $rowIdx, $emp['emp_code'] ?? '');
-                $sheet->setCellValue('B' . $rowIdx, $emp['full_name'] ?? '');
-                $sheet->setCellValue('C' . $rowIdx, $emp['nickname'] ?? '');
-                $sheet->setCellValue('D' . $rowIdx, $emp['branch_name'] ?? '');
-                $sheet->setCellValue('E' . $rowIdx, $emp['department_name'] ?? '');
-                $rowIdx++;
-            }
-        }
-        if (in_array($targetType, ['course', 'workshop'], true)) {
-            $prefillItems = [];
-            $effectiveMode = $mode ?? 'prefill';
-            if ($effectiveMode !== 'empty') {
-                $pdo = $this->database->getPdo();
-                if ($targetType === 'course') {
-                    $sql = 'SELECT cc.id as catalog_id, cc.title as course_title, b.name as branch_name, d.name as department_name, tc.start_date, tc.end_date FROM course_catalog cc LEFT JOIN training_courses tc ON tc.catalog_id = cc.id LEFT JOIN branches b ON tc.branch_id = b.id LEFT JOIN departments d ON tc.department_id = d.id';
-                    if (!empty($prefillIds)) {
-                        $placeholders = implode(',', array_fill(0, count($prefillIds), '?'));
-                        $sql .= ' WHERE cc.id IN (' . $placeholders . ')';
-                        $sql .= ' ORDER BY cc.title ASC';
-                        $stmt = $pdo->prepare($sql);
-                        $stmt->execute($prefillIds);
-                    } else {
-                        $sql .= ' ORDER BY cc.title ASC LIMIT ' . $maxRows;
-                        $stmt = $pdo->query($sql);
-                    }
-                    $prefillItems = $stmt->fetchAll(PDO::FETCH_ASSOC);
-                } else {
-                    $sql = 'SELECT wc.id as catalog_id, wc.title as workshop_title, b.name as branch_name, d.name as department_name, tw.start_date, tw.end_date FROM workshop_catalog wc LEFT JOIN training_workshops tw ON tw.catalog_id = wc.id LEFT JOIN branches b ON tw.branch_id = b.id LEFT JOIN departments d ON tw.department_id = d.id';
-                    if (!empty($prefillIds)) {
-                        $placeholders = implode(',', array_fill(0, count($prefillIds), '?'));
-                        $sql .= ' WHERE wc.id IN (' . $placeholders . ')';
-                        $sql .= ' ORDER BY wc.title ASC';
-                        $stmt = $pdo->prepare($sql);
-                        $stmt->execute($prefillIds);
-                    } else {
-                        $sql .= ' ORDER BY wc.title ASC LIMIT ' . $maxRows;
-                        $stmt = $pdo->query($sql);
-                    }
-                    $prefillItems = $stmt->fetchAll(PDO::FETCH_ASSOC);
-                }
-            }
-            $rowIdx = $dataStartRow;
-            foreach ($prefillItems as $item) {
-                if ($rowIdx > $dataEndRow) break;
-                $sheet->setCellValue('A' . $rowIdx, $targetType === 'course' ? ($item['course_title'] ?? '') : ($item['workshop_title'] ?? ''));
-                $sheet->setCellValue('B' . $rowIdx, $item['branch_name'] ?? '');
-                $sheet->setCellValue('C' . $rowIdx, $item['department_name'] ?? '');
-                $sheet->setCellValue('D' . $rowIdx, $item['start_date'] ?? '');
-                $sheet->setCellValue('E' . $rowIdx, $item['end_date'] ?? '');
-                $rowIdx++;
-            }
-        }
-        $this->applyDropdowns($sheet, $branches, $departments, $sections, $dataStartRow, $dataEndRow, $tailStartCol, $sectionColMap);
-        if (in_array($targetType, ['course', 'workshop'], true)) {
-            $this->applyTrainingDropdowns($sheet, $branches, $departments, $dataStartRow, $dataEndRow);
-        }
-        $this->applyDuplicateFormatting($sheet, $dataStartRow, $dataEndRow);
-        $this->applyDateFormatting($sheet, $dataStartRow, $dataEndRow, $tailStartCol);
-        $sheet->freezePane('A6');
-        $sheet->setAutoFilter('A4:' . $lastCol . '4');
-        if (in_array($targetType, ['course', 'workshop'], true)) {
-            $widths = [28, 18, 20, 14, 14];
-        } else {
-            $widths = [16, 24, 18, 20, 20];
-        }
-        foreach ($widths as $idx => $width) {
-            $sheet->getColumnDimension($this->colLetter($idx + 1))->setWidth($width);
-        }
-        for ($i = $fixedCount + 1; $i < $tailStartCol; $i++) {
-            $sheet->getColumnDimension($this->colLetter($i))->setWidth(18);
-        }
-        // CD-042: notes columns slightly narrower
-        foreach ($expandedCols as $idx => $ec) {
-            if ($ec['kind'] === 'notes') {
-                $colNum = $fixedCount + 1 + $idx;
-                $sheet->getColumnDimension($this->colLetter($colNum))->setWidth(14);
-            }
-        }
-        $sheet->getColumnDimension($this->colLetter($tailStartCol))->setWidth(28);
-        $sheet->getColumnDimension($this->colLetter($tailStartCol + 1))->setWidth(16);
-        $sheet->getColumnDimension($this->colLetter($tailStartCol + 2))->setWidth(22);
-        $sheet->getColumnDimension($this->colLetter($tailStartCol + 3))->setWidth(18);
-        $sheet->getRowDimension(3)->setRowHeight(26);
-        $sheet->getRowDimension(4)->setRowHeight(28);
-        $sheet->getRowDimension(5)->setRowHeight(18);
-        $sheet->getProtection()->setSheet(true);
-        $sheet->getProtection()->setPassword(self::SHEET_PASSWORD);
-        $sheet->getProtection()->setSort(false);
-        $sheet->getProtection()->setInsertRows(false);
-        $sheet->getProtection()->setFormatCells(false);
-        $book->getProperties()->setCreator('نظام تقييم الموظفين')->setTitle('قالب استيراد — ' . $template['template_name'])->setDescription('معرف القالب: ' . $templateId . ' | المقيّم: ' . $evaluatorEmployeeId);
-        $book->setActiveSheetIndex(0);
-        return $book;
+        return $this->builder->build($templateId, $evaluatorEmployeeId, $branchId, $departmentId, $maxRows, $options);
     }
+
+    /** حدود التصدير من settings (50–2000 و50MB). */
+    public function exportLimits(): array
+    {
+        return $this->builder->limits();
+    }
+
+    /** تخطيط القالب — يستخدمه المستورد لقراءة ملف التصدير دون افتراضات ثابتة. */
+    /** Phase 3 (A4/Q7): count available/exportable rows for the selected strategy and filters. */
+    public function countExportRows(int $templateId, ?int $branchId = null, ?int $departmentId = null, int $maxRows = 100, array $options = []): array
+    {
+        return $this->builder->countExport($templateId, $branchId, $departmentId, $maxRows, $options);
+    }
+
+    public function templateLayout(int $templateId, ?int $branchId = null, ?int $departmentId = null, array $options = []): array
+    {
+        return $this->builder->layout($templateId, $branchId, $departmentId, $options);
+    }
+
     public function previewUpload(array $upload, int $userId, int $evaluatorEmployeeId): array
     {
         if (($upload['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK || !is_uploaded_file((string) ($upload['tmp_name'] ?? ''))) {
@@ -369,66 +113,85 @@ final class EvaluationExcelService
             $invalidCount = 0;
             $seenEmpCodes = [];
             $seenNames = [];
-            // جميع الأنواع لها 5 أعمدة ثابتة بعد إلغاء عمود الحالة من الدورات/الورش
-            $fixedColCount = 5;
-            $tailStartColIndex = $fixedColCount + count($sections);
-            $dataRows = array_slice($allRows, 5);
-            $excelRowNumber = 6;
+            // CD-043: القراءة من تخطيط الباني (صف البيانات يبدأ من 5، والأعمدة ليست ثابتة بين الأنواع).
+            // layout-driven: ignore helper/display-only columns (e.g. serial) when detecting empty rows
+            $layout = $this->builder->layout($templateId);
+            $dataStartRow = (int) $layout['data_start_row'];
+            $helperIndices = [];
+            foreach (($layout['columns'] ?? []) as $col) {
+                if (($col['kind'] ?? '') === 'helper') {
+                    $helperIndices[(int) ($col['index'] ?? -1)] = true;
+                }
+            }
+            $dataRows = array_slice($allRows, $dataStartRow - 1);
+            $excelRowNumber = $dataStartRow;
             foreach ($dataRows as $row) {
                 $isEmptyRow = true;
-                foreach ($row as $cell) {
+                foreach ($row as $idx => $cell) {
+                    if (isset($helperIndices[(int) $idx])) { continue; }
                     if (trim((string) $cell) !== '') { $isEmptyRow = false; break; }
                 }
                 if ($isEmptyRow) { $excelRowNumber++; continue; }
                 if (count($previewRows) >= self::MAX_ROWS_LIMIT) { throw new RuntimeException('عدد صفوف البيانات يتجاوز الحد الأقصى (' . self::MAX_ROWS_LIMIT . ' صف).'); }
                 $targetType = $template['target_type'] ?? 'employee';
-                $empCode=''; $fullName=''; $nickname=''; $branchName=''; $departmentName='';
-                $courseId=''; $workshopId=''; $unitType=''; $unitCode=''; $period='';
-                $startDate=''; $endDate='';
-                if (in_array($targetType, ['employee','employee_in_course','employee_in_workshop','skill'], true)) {
-                    $empCode = trim((string) ($row[0] ?? ''));
-                    $fullName = trim((string) ($row[1] ?? ''));
-                    if (in_array($targetType, ['employee_in_course','employee_in_workshop'], true)) {
-                        $contextId = trim((string) ($row[2] ?? ''));
-                        $branchName = trim((string) ($row[3] ?? ''));
-                        $departmentName = trim((string) ($row[4] ?? ''));
-                        if ($targetType==='employee_in_course') $courseId=$contextId; else $workshopId=$contextId;
-                    } else {
-                        $nickname = trim((string) ($row[2] ?? ''));
-                        $branchName = trim((string) ($row[3] ?? ''));
-                        $departmentName = trim((string) ($row[4] ?? ''));
-                    }
-                } elseif ($targetType==='course') {
-                    $fullName = trim((string) ($row[0] ?? ''));
-                    $branchName = trim((string) ($row[1] ?? ''));
-                    $departmentName = trim((string) ($row[2] ?? ''));
-                    $startDate = trim((string) ($row[3] ?? ''));
-                    $endDate = trim((string) ($row[4] ?? ''));
-                } elseif ($targetType==='workshop') {
-                    $fullName = trim((string) ($row[0] ?? ''));
-                    $branchName = trim((string) ($row[1] ?? ''));
-                    $departmentName = trim((string) ($row[2] ?? ''));
-                    $startDate = trim((string) ($row[3] ?? ''));
-                    $endDate = trim((string) ($row[4] ?? ''));
-                } elseif ($targetType==='unit') {
-                    $unitType = trim((string) ($row[0] ?? ''));
-                    $unitCode = trim((string) ($row[1] ?? ''));
-                    $period = trim((string) ($row[2] ?? ''));
-                    $branchName = trim((string) ($row[3] ?? ''));
-                    $departmentName = trim((string) ($row[4] ?? ''));
+
+                $fixed = [];
+                foreach ($layout['fixed_columns'] as $column) {
+                    $fixed[(string) $column['key']] = trim((string) ($row[$column['index']] ?? ''));
                 }
+                $empCode = (string) ($fixed['employee_code'] ?? '');
+                $fullName = (string) ($fixed['employee_name'] ?? '');
+                $branchName = (string) ($fixed['employee_branch'] ?? '');
+                $departmentName = (string) ($fixed['employee_department'] ?? '');
+                $nickname = '';
+
                 $sectionValues = [];
-                foreach ($sections as $idx => $section) {
-                    $colIdx = $fixedColCount + $idx;
-                    $sectionValues[$section['id']] = trim((string) ($row[$colIdx] ?? ''));
+                $sectionNotes = [];
+                foreach ($layout['criteria_columns'] as $column) {
+                    $value = trim((string) ($row[$column['index']] ?? ''));
+                    $sectionId = (int) $column['section_id'];
+                    if ($column['kind'] === 'section') {
+                        $sectionValues[$sectionId] = $value;
+                    } elseif ($value !== '') {
+                        $sectionNotes[$sectionId] = $value;
+                    }
                 }
-                $notes = trim((string) ($row[$tailStartColIndex] ?? ''));
-                $rawDateCell = $row[$tailStartColIndex + 1] ?? '';
-                $evaluatorName = trim((string) ($row[$tailStartColIndex + 2] ?? ''));
-                $evaluatorTitle = trim((string) ($row[$tailStartColIndex + 3] ?? ''));
+
+                $overallLabel = '';
+                if (is_array($layout['overall_column'])) {
+                    $overallLabel = trim((string) ($row[$layout['overall_column']['index']] ?? ''));
+                    $overallSectionId = (int) ($layout['overall_grade_section_id'] ?? 0);
+                    if ($overallSectionId > 0) {
+                        $sectionValues[$overallSectionId] = $overallLabel;
+                    }
+                }
+
+                $tail = [];
+                foreach ($layout['tail_columns'] as $column) {
+                    $tail[(string) $column['key']] = trim((string) ($row[$column['index']] ?? ''));
+                }
+                $notes = (string) ($tail['notes'] ?? '');
+                $evaluatorName = (string) ($tail['evaluator_name'] ?? '');
+                $evaluatorTitle = (string) ($tail['evaluator_title'] ?? '');
+                $rawDateCell = $tail['evaluation_date'] ?? '';
                 if (is_numeric($rawDateCell) && $rawDateCell !== '' && $rawDateCell !== null) {
                     try { $dateRaw = Date::excelToDateTimeObject((float) $rawDateCell)->format('Y-m-d'); } catch (\Throwable $e) { $dateRaw = trim((string) $rawDateCell); }
                 } else { $dateRaw = trim((string) $rawDateCell); }
+
+                $programTitle = (string) ($fixed['program_title'] ?? '');
+                $programBranch = (string) ($fixed['program_branch'] ?? '');
+                $programDepartment = (string) ($fixed['program_department'] ?? '');
+                $programStart = $this->normalizeDateCell((string) ($fixed['program_start'] ?? ''));
+                $programEnd = $this->normalizeDateCell((string) ($fixed['program_end'] ?? ''));
+                $programResponsible = (string) ($fixed['program_responsible'] ?? '');
+                $contextId = 0;
+                if (in_array($targetType, ['employee_in_course', 'employee_in_workshop'], true)) {
+                    $contextId = $this->findProgramId(
+                        $targetType === 'employee_in_workshop' ? 'workshop' : 'course',
+                        $programTitle, $programBranch, $programDepartment, $programStart, $programEnd
+                    );
+                }
+
                 $payload = [
                     'template_id' => $templateId,
                     'target_type' => $targetType,
@@ -438,14 +201,22 @@ final class EvaluationExcelService
                     'nickname' => $nickname,
                     'branch_name' => $branchName,
                     'department_name' => $departmentName,
-                    'course_id' => $courseId,
-                    'workshop_id' => $workshopId,
-                    'start_date' => $startDate,
-                    'end_date' => $endDate,
-                    'unit_type' => $unitType,
-                    'unit_code' => $unitCode,
-                    'period' => $period,
+                    'course_id' => $targetType === 'employee_in_course' ? (string) $contextId : '',
+                    'workshop_id' => $targetType === 'employee_in_workshop' ? (string) $contextId : '',
+                    'program_title' => $programTitle,
+                    'program_branch_name' => $programBranch,
+                    'program_department_name' => $programDepartment,
+                    'program_start_date' => $programStart,
+                    'program_end_date' => $programEnd,
+                    'program_responsible' => $programResponsible,
+                    'start_date' => $programStart,
+                    'end_date' => $programEnd,
+                    'unit_type' => '',
+                    'unit_code' => '',
+                    'period' => '',
                     'section_values' => $sectionValues,
+                    'section_notes' => $sectionNotes,
+                    'overall_grade_label' => $overallLabel,
                     'notes' => $notes,
                     'evaluation_date' => $dateRaw,
                     'evaluator_name' => $evaluatorName,
@@ -459,7 +230,12 @@ final class EvaluationExcelService
                     if(!$already) $errors[]=['code'=>'EMP_CODE_DUPLICATE','message'=>'رمز الموظف مكرر داخل الملف (سبق في الصف '.$prevRow.').','column'=>'A'];
                 } elseif ($empCode !== '') { $seenEmpCodes[$empCode]=$excelRowNumber; }
                 if ($empCode===''){
-                    $nameKey = mb_strtolower(trim($fullName));
+                    // DIR-UAT-FIXES-ADDITIONAL/D: مفتاح تكرار داخل الملف = الاسم المطبّع + الفرع + القسم.
+                    $nameKey = EmployeeMatcher::normalizeKey($fullName);
+                    if ($nameKey !== '') {
+                        $nameKey .= '|' . EmployeeMatcher::normalizeKey($branchName)
+                                  . '|' . EmployeeMatcher::normalizeKey($departmentName);
+                    }
                     if($nameKey!=='' && isset($seenNames[$nameKey])){
                         $prevRow=$seenNames[$nameKey];
                         $already=false; foreach($errors as $e) if($e['code']==='NAME_DUPLICATE') {$already=true;break;}
@@ -471,7 +247,7 @@ final class EvaluationExcelService
                 $rowInsert->execute(['batch_id'=>$batchId,'source_row'=>$excelRowNumber,'payload'=>json_encode($payload, JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR),'valid'=>$isValid?1:0,'status'=>$isValid?'valid':'invalid']);
                 $importRowId=(int)$pdo->lastInsertId();
                 foreach($errors as $error){ $errorInsert->execute(['batch_id'=>$batchId,'row_id'=>$importRowId,'source_row'=>$excelRowNumber,'code'=>$error['code'],'message'=>$error['message']]); }
-                $previewRows[]=['row'=>$excelRowNumber,'payload'=>$payload,'section_values'=>$sectionValues,'notes'=>$notes,'columns_with_errors'=>$colsWithErrors,'errors'=>array_column($errors,'message'),'is_new_employee'=>!empty($payload['_is_new_employee'])];
+                $previewRows[]=['row'=>$excelRowNumber,'payload'=>$payload,'section_values'=>$sectionValues,'notes'=>$notes,'columns_with_errors'=>$colsWithErrors,'errors'=>array_column($errors,'message'),'error_items'=>$errors,'is_new_employee'=>!empty($payload['_is_new_employee'])];
                 $isValid?$validCount++:$invalidCount++;
                 $excelRowNumber++;
             }
@@ -552,7 +328,7 @@ final class EvaluationExcelService
                 if(in_array($targetType,['course','workshop'],true)){
                     $entityName=trim((string)($fullName));
                     $branchIdVal=$branchMap[$branchName]??null;
-                    $deptIdVal=$departmentMap[$departmentName]??null;
+                    $deptIdVal=$this->resolveDepartmentId($departmentMap,$departmentName,$branchIdVal);
                     $startDateVal=$payload['start_date']??date('Y-m-d');
                     $endDateVal=$payload['end_date']??date('Y-m-d');
                     $statusVal='completed';
@@ -590,12 +366,16 @@ final class EvaluationExcelService
                     $unitType=trim((string)($payload['unit_type']??''));
                     $unitCode=trim((string)($payload['unit_code']??''));
                     $period=trim((string)($payload['period']??''));
-                    $resolvedEntityType=($unitType==='department'||(!in_array($unitType,['branch','department'],true)&&isset($departmentMap[$unitCode])))?'department':'branch';
+                    $unitBranchId=$branchMap[$branchName]??null;
+                    $resolvedEntityType=($unitType==='department'||(!in_array($unitType,['branch','department'],true)&&!isset($branchMap[$unitCode])&&$this->departmentNameExists($departmentMap,$unitCode)))?'department':'branch';
                     $unitId=(int)($payload['_unit_id']??0);
                     if($unitId<=0){
                         if($resolvedEntityType==='branch'&&isset($branchMap[$unitCode])){ $unitId=$branchMap[$unitCode]; }
-                        elseif($resolvedEntityType==='department'&&isset($departmentMap[$unitCode])){ $unitId=$departmentMap[$unitCode]; }
-                        else { throw new RuntimeException('الوحدة غير موجودة: '.$unitCode); }
+                        elseif($resolvedEntityType==='department'){
+                            $resolvedUnitDeptId=$this->resolveDepartmentId($departmentMap,$unitCode,$unitBranchId);
+                            if($resolvedUnitDeptId!==null){ $unitId=$resolvedUnitDeptId; }
+                        }
+                        if($unitId<=0){ throw new RuntimeException('الوحدة غير موجودة أو لا تتبع الفرع: '.$unitCode); }
                     }
                     $scheduleId=(int)($payload['_schedule_id']??0);
                     if($scheduleId<=0){
@@ -610,7 +390,7 @@ final class EvaluationExcelService
                         }
                     }
                     $branchIdVal=$branchMap[$branchName]??null;
-                    $deptIdVal=$departmentMap[$departmentName]??null;
+                    $deptIdVal=$this->resolveDepartmentId($departmentMap,$departmentName,$branchIdVal);
                     $evalData=[
                         'template_id'=>$templateId,'entity_type'=>$resolvedEntityType,'entity_id'=>$unitId,
                         'context_type'=>null,'context_id'=>null,'schedule_id'=>$scheduleId,
@@ -640,24 +420,59 @@ final class EvaluationExcelService
                 } else {
                     $employee=false; $employeeId=0;
                     if($empCode!==''){ $employee=$this->findEmployeeByCode($empCode); }
-                    if($employee===false&&$empCode===''&&$fullName!==''){ $employee=$this->findEmployeeByName($fullName,$branchName,$departmentName); }
+                    // DIR-BULK-CREATE-FIX-V2.0: إن لم يُوجد بالكود الحقيقي بعد، نبحث بالاسم.
+                    if($employee===false&&$fullName!==''){ $employee=$this->findEmployeeByName($fullName,$branchName,$departmentName); }
+                    // DIR-BULK-CREATE-FIX-V2.0: تحديث NULL بالكود الحقيقي من Excel بدل إنشاء موظف مكرر.
+                    if($employee!==false&&$empCode!==''&&($employee['emp_code']===null||$employee['emp_code']==='')){
+                        $pdo->prepare('UPDATE employees SET emp_code = :code WHERE id = :id AND (emp_code IS NULL OR emp_code = "")')
+                            ->execute(['code'=>$empCode,'id'=>(int)$employee['id']]);
+                        $employee['emp_code']=$empCode;
+                    }
+                    // DIR-BULK-CREATE-FIX-V2.1: تناظر تحديث الاسم — الاسم الوهمي فقط.
+                    if ($employee !== false) {
+                        $currentName = trim((string)($employee['full_name'] ?? ''));
+                        $incomingName = trim((string)$fullName);
+                        $isPlaceholder = ($currentName === '' || $currentName === 'موظف بدون اسم');
+                        if ($isPlaceholder && $incomingName !== '' && $incomingName !== 'موظف بدون اسم') {
+                            $pdo->prepare('UPDATE employees SET full_name = :name WHERE id = :id AND (full_name = "موظف بدون اسم" OR full_name IS NULL OR full_name = "")')
+                                ->execute(['name' => $incomingName, 'id' => (int)$employee['id']]);
+                            $employee['full_name'] = $incomingName;
+                        }
+                    }
                     if($employee===false){
                         $bId=$branchMap[$branchName]??null;
-                        $dId=$departmentMap[$departmentName]??null;
-                        $check=$pdo->prepare('SELECT id FROM employees WHERE emp_code=:code LIMIT 1');
-                        $check->execute(['code'=>$empCode!==''?$empCode:'AUTO_'.uniqid()]);
-                        if($check->fetch()!==false&&$empCode!==''){ throw new RuntimeException('رمز الموظف موجود مسبقاً: '.$empCode); }
-                        $newCode=$empCode!==''?$empCode:'EMP'.str_pad((string)(1000+random_int(1,8999)),4,'0',STR_PAD_LEFT);
-                        $pdo->prepare('INSERT INTO employees (emp_code, full_name, nickname, branch_id, department_id, is_active) VALUES (:emp_code, :full_name, :nickname, :branch_id, :department_id, 1)')->execute(['emp_code'=>$newCode,'full_name'=>$fullName!==''?$fullName:'موظف بدون اسم','nickname'=>$nickname!==''?$nickname:null,'branch_id'=>$bId,'department_id'=>$dId]);
+                        $dId=$this->resolveDepartmentId($departmentMap,$departmentName,$bId);
+                        if($empCode!==''){
+                            $check=$pdo->prepare('SELECT id FROM employees WHERE emp_code=:code LIMIT 1');
+                            $check->execute(['code'=>$empCode]);
+                            if($check->fetch()!==false){ throw new RuntimeException('رمز الموظف موجود مسبقاً: '.$empCode); }
+                        }
+                        // DIR-BULK-CREATE-FIX-V2.0: لا توليد EMP/AUTO — نُخزّن NULL عند غياب الكود.
+                        $pdo->prepare('INSERT INTO employees (emp_code, full_name, nickname, branch_id, department_id, is_active) VALUES (:emp_code, :full_name, :nickname, :branch_id, :department_id, 1)')->execute(['emp_code'=>$empCode!==''?$empCode:null,'full_name'=>$fullName!==''?$fullName:'موظف بدون اسم','nickname'=>$nickname!==''?$nickname:null,'branch_id'=>$bId,'department_id'=>$dId]);
                         $employeeId=(int)$pdo->lastInsertId();
-                        if($empCode===''){ $empCode=$newCode; }
                         $createdEmployees++;
                     } else { $employeeId=(int)$employee['id']; }
                     $contextType=null; $contextId=null;
-                    if($targetType==='employee_in_course'){
-                        $contextType='course'; $contextId=(int)($payload['_context_id']??$payload['course_id']??0);
-                    } elseif($targetType==='employee_in_workshop'){
-                        $contextType='workshop'; $contextId=(int)($payload['_context_id']??$payload['workshop_id']??0);
+                    if(in_array($targetType,['employee_in_course','employee_in_workshop'],true)){
+                        $contextType=$targetType==='employee_in_course'?'course':'workshop';
+                        $contextId=(int)($payload['_context_id']??0);
+                        if($contextId<=0){
+                            // CD-043 §11.1: لا برنامج مطابق → إنشاء نسخة جديدة داخل الالتزام نفسه.
+                            $pTitle=trim((string)($payload['program_title']??''));
+                            $pBranch=trim((string)($payload['program_branch_name']??''));
+                            $pDept=trim((string)($payload['program_department_name']??''));
+                            $pStart=trim((string)($payload['program_start_date']??($payload['start_date']??'')));
+                            $pEnd=trim((string)($payload['program_end_date']??($payload['end_date']??'')));
+                            $pResp=trim((string)($payload['program_responsible']??''));
+                            if($pTitle===''||$pBranch===''||$pStart===''||$pEnd===''||$pResp===''){
+                                throw new RuntimeException('بيانات البرنامج غير مكتملة في الصف '.($payload['excel_row']??'?').'.');
+                            }
+                            $contextId=$this->findOrCreateProgram($contextType,$pTitle,$pBranch,$pDept,$pStart,$pEnd,$pResp,$userId,$branchMap,$departmentMap);
+                            if ($contextId <= 0) {
+                                throw new RuntimeException('تعذر تحديد/إنشاء سياق البرنامج للصف '.($payload['excel_row']??'?').'.');
+                            }
+                            $payload['_context_id']=$contextId;
+                        }
                     }
                     // CD-042: فحص التكرار بنفس مفتاح القيد الفريد uq_eval_once
                     // (الموظف + القالب + التاريخ + السياق) — وليس بالمُقيِّم.
@@ -707,13 +522,21 @@ final class EvaluationExcelService
                     if($section===null) continue;
                     $trimmedValue=trim((string)$value);
                     if($trimmedValue==='') continue;
-                    $answerInsert->execute(['evaluation_id'=>$evaluationId,'section_id'=>$sectionIdInt,'raw_value'=>$trimmedValue,'notes'=>null,'normalized_score'=>$this->normalize($section,$trimmedValue)]);
+                    $answerNotes=trim((string)($payload['section_notes'][$sectionIdInt]??''));
+                    $answerInsert->execute(['evaluation_id'=>$evaluationId,'section_id'=>$sectionIdInt,'raw_value'=>$trimmedValue,'notes'=>$answerNotes!==''?$answerNotes:null,'normalized_score'=>$this->normalize($section,$trimmedValue)]);
                 }
-                $final=$this->calculateFinalScore($evaluationId,$templateId);
-                if($targetType==='unit'){
-                    $pdo->prepare('UPDATE evaluations SET final_score=:score, status="completed", updated_at=NOW() WHERE id=:id')->execute(['score'=>$final,'id'=>$evaluationId]);
+                // CD-043 ضمانة 1: النتيجة النهائية للدورة الوصفية = التقدير العام.
+                $overallLabel=trim((string)($payload['overall_grade_label']??''));
+                $isDescriptive = (string)($template['evaluation_mode']??'general') === 'descriptive';
+                if($overallLabel!=='' && $isDescriptive){
+                    $gradeRow=$this->lookupGradeRow($overallLabel,$sections);
+                    $gradeValue=$gradeRow ? (float)$gradeRow['numeric_value'] : $this->lookupGradeValue($overallLabel,$sections);
+                    $final=$gradeRow ? (float)$gradeRow['max_value'] : (float)\App\Services\EvaluationCalculator::calculate($evaluationId);
+                    $pdo->prepare('UPDATE evaluations SET final_score=:score, final_grade_label=:label, final_grade_value=:val, status="completed", updated_at=NOW() WHERE id=:id')
+                        ->execute(['score'=>$final,'label'=>$overallLabel,'val'=>$gradeValue,'id'=>$evaluationId]);
                 } else {
-                    $pdo->prepare('UPDATE evaluations SET final_score=:score, status="completed", updated_at=NOW() WHERE id=:id')->execute(['score'=>$final,'id'=>$evaluationId]);
+                    $final=$this->calculateFinalScore($evaluationId,$templateId);
+                    (new \App\Models\Evaluation())->updateScoreAndStatus($evaluationId, $final, 'completed');
                 }
                 $pdo->prepare('INSERT INTO audit_logs (user_id, action, entity_type, entity_id, details, ip_address) VALUES (:user_id, "EVALUATION_EXCEL_IMPORTED", "evaluations", :evaluation_id, :details, :ip)')->execute(['user_id'=>$userId,'evaluation_id'=>$evaluationId,'details'=>json_encode(['batch_id'=>$batchId,'target_type'=>$targetType,'emp_code'=>$empCode,'evaluation_date'=>$evaluationDate],JSON_UNESCAPED_UNICODE),'ip'=>$_SERVER['REMOTE_ADDR']??null]);
                 $committedEvaluations++;
@@ -825,6 +648,11 @@ final class EvaluationExcelService
         if($ts!==false) return date('Y-m-d',$ts);
         return null;
     }
+    /** CD-043 P3: proxy عام لـ validateSingleRow (يُستخدم من ExcelImportValidator). */
+    public function validateImportRow(array &$payload, int $evaluatorEmployeeId, array $seenEmpCodes, array $seenNames, array $branchMap, array $departmentMap, array $sections): array
+    {
+        return $this->validateSingleRow($payload, $evaluatorEmployeeId, $seenEmpCodes, $seenNames, $branchMap, $departmentMap, $sections);
+    }
     private function validateSingleRow(array &$payload, int $evaluatorEmployeeId, array $seenEmpCodes, array $seenNames, array $branchMap, array $departmentMap, array $sections): array
     {
         $errors=[];
@@ -847,7 +675,13 @@ final class EvaluationExcelService
             }
             if($branchName===''&&$departmentName===''){ $errors[]=['code'=>'BRANCH_OR_DEPT_REQUIRED','message'=>'يجب إدخال الفرع أو القسم على الأقل.','column'=>'B']; }
             if($branchName!==''&&!isset($branchMap[$branchName])){ $errors[]=['code'=>'BRANCH_NOT_FOUND','message'=>'الفرع '.$branchName.' غير موجود.','column'=>'B']; }
-            if($departmentName!==''&&!isset($departmentMap[$departmentName])){ $errors[]=['code'=>'DEPARTMENT_NOT_FOUND','message'=>'القسم '.$departmentName.' غير موجود.','column'=>'C']; }
+            if($departmentName!==''){
+                if(!$this->departmentNameExists($departmentMap,$departmentName)){
+                    $errors[]=['code'=>'DEPARTMENT_NOT_FOUND','message'=>'القسم '.$departmentName.' غير موجود.','column'=>'C'];
+                } elseif($branchName!=='' && isset($branchMap[$branchName]) && $this->resolveDepartmentId($departmentMap,$departmentName,(int)$branchMap[$branchName])===null){
+                    $errors[]=['code'=>'DEPARTMENT_BRANCH_MISMATCH','message'=>'القسم '.$departmentName.' لا يتبع الفرع '.$branchName.'.','column'=>'C'];
+                }
+            }
             if($startDate!==''&&$this->parseFlexibleDate($startDate)===null){ $errors[]=['code'=>'DATE_INVALID','message'=>'صيغة تاريخ البداية غير صحيحة. استخدم YYYY-MM-DD أو DD-MM-YYYY.','column'=>'D']; }
             if($endDate!==''&&$this->parseFlexibleDate($endDate)===null){ $errors[]=['code'=>'DATE_INVALID','message'=>'صيغة تاريخ النهاية غير صحيحة. استخدم YYYY-MM-DD أو DD-MM-YYYY.','column'=>'E']; }
         } elseif($targetType==='unit'){
@@ -862,8 +696,17 @@ final class EvaluationExcelService
                     else $payload['_unit_id']=$branchMap[$uc];
                 }
                 if($ut==='department'||$ut===''){
-                    if(!isset($departmentMap[$uc])) $errors[]=['code'=>'UNIT_NOT_FOUND','message'=>'القسم '.$uc.' غير موجود في النظام.','column'=>'B'];
-                    else $payload['_unit_id']=$departmentMap[$uc];
+                    if(!$this->departmentNameExists($departmentMap,$uc)){
+                        $errors[]=['code'=>'UNIT_NOT_FOUND','message'=>'القسم '.$uc.' غير موجود في النظام.','column'=>'B'];
+                    } else {
+                        $unitBranchId=$branchName!==''?($branchMap[$branchName]??null):null;
+                        $resolvedUnitDeptId=$this->resolveDepartmentId($departmentMap,$uc,$unitBranchId);
+                        if($resolvedUnitDeptId===null){
+                            $errors[]=['code'=>'UNIT_NOT_FOUND','message'=>'القسم '.$uc.' لا يتبع الفرع المحدد.','column'=>'B'];
+                        } else {
+                            $payload['_unit_id']=$resolvedUnitDeptId;
+                        }
+                    }
                 }
             }
             if($period===''){ $errors[]=['code'=>'SCHEDULE_MISMATCH','message'=>'الفترة (YYYY-MM أو schedule_id) مطلوبة للوحدة.','column'=>'C']; }
@@ -875,18 +718,51 @@ final class EvaluationExcelService
                 if(!preg_match('/^\d{4}-\d{2}$/',$period)){ $errors[]=['code'=>'SCHEDULE_MISMATCH','message'=>'صيغة الفترة غير صحيحة. استخدم YYYY-MM مثل 2026-01.','column'=>'C']; }
             }
             if($branchName!=='' && !isset($branchMap[$branchName])){ $errors[]=['code'=>'BRANCH_NOT_FOUND','message'=>'الفرع '.$branchName.' غير موجود.','column'=>'D']; }
-            if($departmentName!=='' && !isset($departmentMap[$departmentName])){ $errors[]=['code'=>'DEPARTMENT_NOT_FOUND','message'=>'القسم '.$departmentName.' غير موجود.','column'=>'E']; }
-        } elseif(in_array($targetType,['employee_in_course','employee_in_workshop'],true)){
-            $ctxCol=$targetType==='employee_in_course'?'course_id':'workshop_id';
-            $ctxId=trim((string)($payload[$ctxCol]??''));
-            if($ctxId===''||!ctype_digit($ctxId)){
-                $errors[]=['code'=>'COURSE_NOT_FOUND','message'=>'معرف السياق ('.($targetType==='employee_in_course'?'الدورة':'الورشة').') مطلوب.','column'=>'C'];
-            } else {
-                $exists=$targetType==='employee_in_course'?$this->findCourseById((int)$ctxId):$this->findWorkshopById((int)$ctxId);
-                if(!$exists) $errors[]=['code'=>'COURSE_NOT_FOUND','message'=>'السياق غير موجود: '.$ctxId,'column'=>'C'];
-                else $payload['_context_id']=(int)$ctxId;
+            if($departmentName!==''){
+                if(!$this->departmentNameExists($departmentMap,$departmentName)){
+                    $errors[]=['code'=>'DEPARTMENT_NOT_FOUND','message'=>'القسم '.$departmentName.' غير موجود.','column'=>'E'];
+                } elseif($branchName!=='' && isset($branchMap[$branchName]) && $this->resolveDepartmentId($departmentMap,$departmentName,(int)$branchMap[$branchName])===null){
+                    $errors[]=['code'=>'DEPARTMENT_BRANCH_MISMATCH','message'=>'القسم '.$departmentName.' لا يتبع الفرع '.$branchName.'.','column'=>'E'];
+                }
             }
-            if($empCode===''&&$fullName===''){ $errors[]=['code'=>'EMP_OR_NAME_REQUIRED','message'=>'الرقم الوظيفي أو الاسم مطلوب.','column'=>'A']; }
+        } elseif(in_array($targetType,['employee_in_course','employee_in_workshop'],true)){
+            $ctxLabel=$targetType==='employee_in_course'?'الدورة':'الورشة';
+            $programTitle=trim((string)($payload['program_title']??''));
+            $programBranch=trim((string)($payload['program_branch_name']??''));
+            $programDepartment=trim((string)($payload['program_department_name']??''));
+            $programStart=trim((string)($payload['program_start_date']??''));
+            $programEnd=trim((string)($payload['program_end_date']??''));
+            $programResponsible=trim((string)($payload['program_responsible']??''));
+            if($programTitle===''){ $errors[]=['code'=>'PROGRAM_TITLE_REQUIRED','message'=>'اسم '.$ctxLabel.' مطلوب.','column'=>'A']; }
+            if($programBranch===''){ $errors[]=['code'=>'PROGRAM_BRANCH_REQUIRED','message'=>'الفرع المنفذ مطلوب.','column'=>'B']; }
+            elseif(!isset($branchMap[$programBranch])){ $errors[]=['code'=>'PROGRAM_BRANCH_NOT_FOUND','message'=>'الفرع المنفذ '.$programBranch.' غير موجود.','column'=>'B']; }
+            if($programDepartment===''){ $errors[]=['code'=>'PROGRAM_DEPARTMENT_REQUIRED','message'=>'القسم المنفذ مطلوب.','column'=>'C']; }
+            elseif(!$this->departmentNameExists($departmentMap,$programDepartment)){ $errors[]=['code'=>'PROGRAM_DEPARTMENT_NOT_FOUND','message'=>'القسم المنفذ '.$programDepartment.' غير موجود.','column'=>'C']; }
+            if($programStart===''||$this->parseFlexibleDate($programStart)===null){ $errors[]=['code'=>'PROGRAM_DATE_INVALID','message'=>'تاريخ بدء '.$ctxLabel.' مطلوب بصيغة YYYY-MM-DD أو DD-MM-YYYY.','column'=>'D']; }
+            if($programEnd===''||$this->parseFlexibleDate($programEnd)===null){ $errors[]=['code'=>'PROGRAM_DATE_INVALID','message'=>'تاريخ انتهاء '.$ctxLabel.' مطلوب بصيغة YYYY-MM-DD أو DD-MM-YYYY.','column'=>'E']; }
+            $startNorm=$this->parseFlexibleDate($programStart);
+            $endNorm=$this->parseFlexibleDate($programEnd);
+            if($startNorm!==null&&$endNorm!==null&&$startNorm>=$endNorm){ $errors[]=['code'=>'PROGRAM_DATE_RANGE','message'=>'تاريخ بدء '.$ctxLabel.' يجب أن يسبق تاريخ الانتهاء.','column'=>'E']; }
+            if($programResponsible===''){ $errors[]=['code'=>'PROGRAM_RESPONSIBLE_REQUIRED','message'=>'اسم مسؤول '.$ctxLabel.' مطلوب.','column'=>'F']; }
+            if($programBranch!==''&&$programDepartment!==''&&isset($branchMap[$programBranch])&&$this->departmentNameExists($departmentMap,$programDepartment)){
+                $programDeptId=$this->resolveDepartmentId($departmentMap,$programDepartment,(int)$branchMap[$programBranch]);
+                if($programDeptId===null){
+                    $errors[]=['code'=>'PROGRAM_DEPARTMENT_BRANCH_MISMATCH','message'=>'القسم المنفذ '.$programDepartment.' لا يتبع الفرع المنفذ '.$programBranch.'.','column'=>'C'];
+                }
+            }
+            foreach(['program_title'=>$programTitle,'program_responsible'=>$programResponsible,'program_branch_name'=>$programBranch,'program_department_name'=>$programDepartment] as $field=>$value){
+                if($value!==''&&preg_match('/^[=+@-]/',ltrim($value))){ $errors[]=['code'=>'FORMULA','message'=>'قيمة '.$field.' لا يمكن أن تبدأ بصيغة Excel.','column'=>'A']; }
+            }
+            if($empCode===''&&$fullName===''){ $errors[]=['code'=>'EMP_OR_NAME_REQUIRED','message'=>'الرقم الوظيفي أو الاسم مطلوب.','column'=>'G']; }
+            if($errors===[]){
+                $payload['program_start_date']=(string)$startNorm;
+                $payload['program_end_date']=(string)$endNorm;
+                $existingProgramId=$this->findProgramId(
+                    $targetType==='employee_in_workshop'?'workshop':'course',
+                    $programTitle,$programBranch,$programDepartment,(string)$startNorm,(string)$endNorm
+                );
+                if($existingProgramId>0){ $payload['_context_id']=$existingProgramId; }
+            }
         } else {
             if($empCode===''&&$fullName===''){ $errors[]=['code'=>'EMP_OR_NAME_REQUIRED','message'=>'يجب إدخال الرقم الوظيفي أو الاسم الكامل على الأقل في الصف '.($payload['excel_row']??'?').'.','column'=>'A']; }
         }
@@ -896,15 +772,45 @@ final class EvaluationExcelService
             if($nickname!==''&&preg_match('/^[=+@-]/',ltrim($nickname))){ $errors[]=['code'=>'FORMULA','message'=>'الصفة لا يمكن أن تبدأ بصيغة Excel.','column'=>'C']; }
             if($nickname!==''&&mb_strlen($nickname)>255){ $errors[]=['code'=>'NICKNAME_TOO_LONG','message'=>'الصفة طويلة جداً (255 حرف كحد أقصى).','column'=>'C']; }
             $existingEmployee=null;
-            if($empCode!==''){ $existingEmployee=$this->findEmployeeByCode($empCode); }
-            elseif($fullName!==''){ $existingEmployee=$this->findEmployeeByName($fullName,$branchName,$departmentName); }
-            if($existingEmployee===false||$existingEmployee===null){
+            $normalizedDuplicate=null;
+            if($empCode!==''){
+                $existingEmployee=$this->findEmployeeByCode($empCode);
+            } elseif($fullName!==''){
+                // DIR-UAT-FIXES-ADDITIONAL/D: قبل اعتبار الصف «موظفاً جديداً»،
+                // ابحث عن تطابق مطبّع (اسم + فرع + قسم). الاسم الحرفي المطابق
+                // تماماً يُعد إعادة استخدام طبيعية؛ أما اختلاف الحروف فقط فيُرفض.
+                $normalizedDuplicate=$this->findNormalizedDuplicateInScope($fullName,$branchName,$departmentName);
+                if($normalizedDuplicate===false){
+                    $existingEmployee=$this->findEmployeeByName($fullName,$branchName,$departmentName);
+                }
+            }
+            if($normalizedDuplicate!==false && $normalizedDuplicate!==null){
+                // منع إنشاء موظف مكرر: ارفض الصف واطلب الرقم الوظيفي أو اسماً مميزاً.
+                $payload['_is_new_employee']=false;
+                $errors[]=[
+                    'code'=>'NAME_DUPLICATE_DB',
+                    'message'=>'⚠️ يوجد موظف بنفس الاسم في نفس الفرع والقسم.',
+                    'column'=>'B',
+                    'details'=>[
+                        'employee_id'=>(int)($normalizedDuplicate['id']??0),
+                        'employee_name'=>(string)($normalizedDuplicate['full_name']??''),
+                        'emp_code'=>(string)($normalizedDuplicate['emp_code']??''),
+                        'field'=>'name',
+                        'file_value'=>$fullName,
+                        'db_value'=>(string)($normalizedDuplicate['full_name']??''),
+                        'file_branch'=>$branchName,
+                        'db_branch'=>(string)($normalizedDuplicate['branch_name']??''),
+                        'file_department'=>$departmentName,
+                        'db_department'=>(string)($normalizedDuplicate['department_name']??''),
+                    ],
+                ];
+            } elseif($existingEmployee===false||$existingEmployee===null){
                 $payload['_is_new_employee'] = true;
                 if($branchName!==''&&!isset($branchMap[$branchName])){ $errors[]=['code'=>'BRANCH_NOT_FOUND','message'=>'الفرع '.$branchName.' غير موجود في النظام.','column'=>'D']; }
-                if($departmentName!==''&&!isset($departmentMap[$departmentName])){ $errors[]=['code'=>'DEPARTMENT_NOT_FOUND','message'=>'القسم '.$departmentName.' غير موجود في النظام.','column'=>'E']; }
-                if($branchName!==''&&$departmentName!==''&&isset($branchMap[$branchName])&&isset($departmentMap[$departmentName])){
-                    $deptBranchId=$this->getDepartmentBranchId($departmentName);
-                    if($deptBranchId!==null&&$deptBranchId!==(int)$branchMap[$branchName]){
+                if($departmentName!==''){
+                    if(!$this->departmentNameExists($departmentMap,$departmentName)){
+                        $errors[]=['code'=>'DEPARTMENT_NOT_FOUND','message'=>'القسم '.$departmentName.' غير موجود في النظام.','column'=>'E'];
+                    } elseif($branchName!=='' && isset($branchMap[$branchName]) && $this->resolveDepartmentId($departmentMap,$departmentName,(int)$branchMap[$branchName])===null){
                         $errors[]=['code'=>'DEPARTMENT_BRANCH_MISMATCH','message'=>'القسم '.$departmentName.' لا يتبع الفرع '.$branchName.'.','column'=>'E'];
                     }
                 }
@@ -913,8 +819,48 @@ final class EvaluationExcelService
                     if(count($candidates)>1){ $errors[]=['code'=>'NAME_AMBIGUOUS','message'=>'الاسم '.$fullName.' موجود لأكثر من موظف. يرجى إدخال الرقم الوظيفي.','column'=>'B']; }
                 }
             } else {
-                if($branchName!==''&&$branchName!==($existingEmployee['branch_name']??'')){ $errors[]=['code'=>'BRANCH_MISMATCH','message'=>'الفرع لا يطابق بيانات الموظف المحفوظة ('.($existingEmployee['branch_name']??'غير محدد').').','column'=>'D']; }
-                if($departmentName!==''&&$departmentName!==($existingEmployee['department_name']??'')){ $errors[]=['code'=>'DEPARTMENT_MISMATCH','message'=>'القسم لا يطابق بيانات الموظف المحفوظة ('.($existingEmployee['department_name']??'غير محدد').').','column'=>'E']; }
+                // DIR-UAT-FIXES-ADDITIONAL/C: منطق التحقق لم يتغير (يبقى يرفض)،
+                // ونُثري الخطأ ببيانات الموظف والفرع/القسم لعرض Popover توضيحي.
+                $dbBranch=(string)($existingEmployee['branch_name']??'');
+                $dbDept=(string)($existingEmployee['department_name']??'');
+                if($branchName!==''&&$branchName!==$dbBranch){
+                    $errors[]=[
+                        'code'=>'BRANCH_MISMATCH',
+                        'message'=>'⚠️ الفرع لا يطابق بيانات الموظف المحفوظة ('.($dbBranch!==''?$dbBranch:'غير محدد').')، لذا تأكد منه أو عدّه من الواجهة.',
+                        'column'=>'D',
+                        'details'=>[
+                            'employee_id'=>(int)($existingEmployee['id']??0),
+                            'employee_name'=>(string)($existingEmployee['full_name']??''),
+                            'emp_code'=>(string)($existingEmployee['emp_code']??''),
+                            'field'=>'branch',
+                            'file_value'=>$branchName,
+                            'db_value'=>$dbBranch,
+                            'file_branch'=>$branchName,
+                            'db_branch'=>$dbBranch,
+                            'file_department'=>$departmentName,
+                            'db_department'=>$dbDept,
+                        ],
+                    ];
+                }
+                if($departmentName!==''&&$departmentName!==$dbDept){
+                    $errors[]=[
+                        'code'=>'DEPARTMENT_MISMATCH',
+                        'message'=>'⚠️ القسم لا يطابق بيانات الموظف المحفوظة ('.($dbDept!==''?$dbDept:'غير محدد').')، لذا تأكد منه أو عدّه من الواجهة.',
+                        'column'=>'E',
+                        'details'=>[
+                            'employee_id'=>(int)($existingEmployee['id']??0),
+                            'employee_name'=>(string)($existingEmployee['full_name']??''),
+                            'emp_code'=>(string)($existingEmployee['emp_code']??''),
+                            'field'=>'department',
+                            'file_value'=>$departmentName,
+                            'db_value'=>$dbDept,
+                            'file_branch'=>$branchName,
+                            'db_branch'=>$dbBranch,
+                            'file_department'=>$departmentName,
+                            'db_department'=>$dbDept,
+                        ],
+                    ];
+                }
             }
         }
         if($dateRaw===''){ $errors[]=['code'=>'DATE_REQUIRED','message'=>'تاريخ التقييم مطلوب.','column'=>$this->colLetter(6+count($sections)+1)]; }
@@ -956,6 +902,36 @@ final class EvaluationExcelService
             }
         }
         if(isset($payload['notes'])&&mb_strlen((string)$payload['notes'])>4000){ $errors[]=['code'=>'NOTES_TOO_LONG','message'=>'ملاحظة عامة طويلة جداً (4000 حرف كحد أقصى).','column'=>$this->colLetter(6+count($sections))]; }
+        // DIR-EXCEL-PREVIEW-DUP-CHECK-V1.0: كشف مبكر لتكرار uq_eval_once في مرحلة المعاينة.
+        // مرآة فحص الحفظ (الموظف + القالب + التاريخ + context_id) — دون تعديل خط الدفاع الأخير.
+        // يُرفض: تقييم نهائي، أو مسودة لمقيّم آخر. يُسمح: مسودة لنفس مقيّم الصف (Upsert).
+        if($errors===[] && in_array($targetType,['employee','employee_in_course','employee_in_workshop','skill'],true)
+            && $existingEmployee!==false && $existingEmployee!==null && (int)($existingEmployee['id']??0)>0
+            && (int)($payload['template_id']??0)>0 && (string)($payload['evaluation_date']??'')!==''){
+            $previewPdo=$this->database->getPdo();
+            $previewDupQ=$previewPdo->prepare('SELECT id, status, evaluator_employee_id, evaluator_name FROM evaluations WHERE evaluated_employee_id=:evaluated AND template_id=:template_id AND evaluation_date=:eval_date AND IFNULL(context_id,0)=:ctx_key LIMIT 1');
+            $previewDupQ->execute([
+                'evaluated'=>(int)$existingEmployee['id'],
+                'template_id'=>(int)$payload['template_id'],
+                'eval_date'=>(string)$payload['evaluation_date'],
+                'ctx_key'=>(int)($payload['_context_id']??0),
+            ]);
+            $priorPreview=$previewDupQ->fetch(PDO::FETCH_ASSOC);
+            if($priorPreview!==false){
+                $rowEvaluatorName=trim((string)($payload['evaluator_name']??''));
+                $previewEvaluatorId=null;
+                if($rowEvaluatorName!==''){
+                    $foundEval=$this->findEmployeeByName($rowEvaluatorName,'','');
+                    if($foundEval!==false) $previewEvaluatorId=(int)$foundEval['id'];
+                }
+                $priorEvaluatorId=$priorPreview['evaluator_employee_id'];
+                $sameEvaluator=($priorEvaluatorId!==null && (int)$priorEvaluatorId===(int)($previewEvaluatorId??0))
+                    || ($priorEvaluatorId===null && (string)$priorPreview['evaluator_name']===$rowEvaluatorName);
+                if($priorPreview['status']!=='draft' || !$sameEvaluator){
+                    $errors[]=['code'=>'E-017','message'=>'يوجد تقييم سابق لنفس الموظف في نفس السياق (رقم التقييم #'.(int)$priorPreview['id'].' بتاريخ '.(string)$payload['evaluation_date'].'). غيّر التاريخ أو السياق أو احذف الصف.','column'=>$this->colLetter(6+count($sections)+1)];
+                }
+            }
+        }
         return $errors;
     }
     private function getTemplateTargetType(int $tid): string {
@@ -974,6 +950,77 @@ final class EvaluationExcelService
         $q->execute(['id'=>$id]);
         return $q->fetch(PDO::FETCH_ASSOC) ?: null;
     }
+    /**
+     * CD-043: تحويل خلية تاريخ (نص أو رقم Excel التسلسلي) إلى Y-m-d.
+     */
+    private function normalizeDateCell(string $value): string
+    {
+        $value=trim($value);
+        if($value===''){ return ''; }
+        if(is_numeric($value) && (float)$value>0){
+            try { return Date::excelToDateTimeObject((float)$value)->format('Y-m-d'); } catch(\Throwable $e) { /* fall through */ }
+        }
+        $parsed=$this->parseFlexibleDate($value);
+        return $parsed ?? '';
+    }
+
+    /**
+     * CD-043 §11.3: مفتاح مطابقة البرنامج = العنوان + الفرع المنفذ + القسم المنفذ + تاريخ البدء + تاريخ الانتهاء.
+     */
+    private function findProgramId(string $type, string $title, string $branchName, string $departmentName, string $startDate, string $endDate): int
+    {
+        $title=trim($title);
+        if($title===''){ return 0; }
+        $sql='SELECT tp.id FROM training_programs tp
+              JOIN branches b ON b.id=tp.executing_branch_id
+              LEFT JOIN departments d ON d.id=tp.executing_department_id
+              WHERE tp.type=:type AND TRIM(tp.title)=TRIM(:title) AND b.name=:branch
+                AND tp.start_date=:sd AND tp.end_date=:ed';
+        $params=['type'=>$type,'title'=>$title,'branch'=>$branchName,'sd'=>$startDate,'ed'=>$endDate];
+        if($departmentName===''){ $sql.=' AND tp.executing_department_id IS NULL'; }
+        else { $sql.=' AND d.name=:dept AND d.branch_id=tp.executing_branch_id'; $params['dept']=$departmentName; }
+        $sql.=' ORDER BY tp.id ASC LIMIT 1';
+        $q=$this->database->getPdo()->prepare($sql);
+        $q->execute($params);
+        $row=$q->fetch(PDO::FETCH_ASSOC);
+        return $row ? (int)$row['id'] : 0;
+    }
+
+    /**
+     * CD-043 §11.1: إنشاء نسخة برنامج (Instance) عند عدم وجود مطابقة.
+     * لا يُضاف برنامج جديد إلى الكتالوج — الكتالوج يُدار من واجهته المخصصة.
+     */
+    private function findOrCreateProgram(string $type, string $title, string $branchName, string $departmentName, string $startDate, string $endDate, string $responsible, int $userId, array $branchMap, array $departmentMap): int
+    {
+        $existing=$this->findProgramId($type,$title,$branchName,$departmentName,$startDate,$endDate);
+        if($existing>0){ return $existing; }
+        $branchId=(int)($branchMap[$branchName]??0);
+        $deptId=null;
+        if($departmentName!==''){
+            $deptId=$this->resolveDepartmentId($departmentMap,$departmentName,$branchId>0?$branchId:null);
+            if($deptId===null){ throw new RuntimeException('القسم المنفذ غير موجود أو لا يتبع الفرع: '.$departmentName); }
+        }
+        if($branchId<=0){ throw new RuntimeException('الفرع المنفذ غير موجود: '.$branchName); }
+        $pdo=$this->database->getPdo();
+        $catalogId=null;
+        try {
+            $catQ=$pdo->prepare('SELECT id FROM training_catalogs WHERE TRIM(name)=TRIM(:title) AND (type=:type OR type="both") ORDER BY id ASC LIMIT 1');
+            $catQ->execute(['title'=>$title,'type'=>$type]);
+            $cat=$catQ->fetch(PDO::FETCH_ASSOC);
+            if($cat){ $catalogId=(int)$cat['id']; }
+        } catch(\Throwable $e) { $catalogId=null; }
+        $status=$endDate!=='' && $endDate<=date('Y-m-d') ? 'completed' : 'scheduled';
+        $ins=$pdo->prepare('INSERT INTO training_programs (type, catalog_id, title, executing_branch_id, executing_department_id, start_date, end_date, responsible_person, status, created_by) VALUES (:type,:catalog,:title,:bid,:did,:sd,:ed,:responsible,:status,:uid)');
+        $ins->execute([
+            'type'=>$type,'catalog'=>$catalogId,'title'=>trim($title),'bid'=>$branchId,'did'=>$deptId,
+            'sd'=>$startDate,'ed'=>$endDate,'responsible'=>$responsible,'status'=>$status,'uid'=>$userId>0?$userId:null,
+        ]);
+        $programId=(int)$pdo->lastInsertId();
+        $pdo->prepare('INSERT INTO audit_logs (user_id,action,entity_type,entity_id,details,ip_address) VALUES (:uid,"PROGRAM_CREATED_BY_IMPORT","training_programs",:eid,:details,:ip)')
+            ->execute(['uid'=>$userId,'eid'=>$programId,'details'=>json_encode(['type'=>$type,'title'=>$title,'branch_id'=>$branchId,'department_id'=>$deptId,'start_date'=>$startDate,'end_date'=>$endDate],JSON_UNESCAPED_UNICODE),'ip'=>$_SERVER['REMOTE_ADDR']??null]);
+        return $programId;
+    }
+
     private function findOrCreateCourseByName(string $title, ?int $branchId, ?int $deptId, string $status, string $startDate, string $endDate, int $userId): int {
         $pdo=$this->database->getPdo();
         $q=$pdo->prepare('SELECT tc.id FROM training_courses tc JOIN course_catalog cc ON tc.catalog_id=cc.id WHERE TRIM(LOWER(cc.title))=TRIM(LOWER(:title))' . ($branchId!==null?' AND tc.branch_id=:bid':'') . ' LIMIT 1');
@@ -1029,7 +1076,20 @@ final class EvaluationExcelService
     }
     private function isValueValid(array $section, string $value): bool
     {
-        if($section['evaluation_type']==='text'){ return mb_strlen($value)<=4000; }
+        if(($section['evaluation_type']??'')==='overall_grade'){
+            $options=json_decode((string)($section['evaluation_options']??'[]'),true);
+            $scaleName=is_array($options)?($options['scale_name']??null):null;
+            try {
+                $sql='SELECT 1 FROM grading_scales WHERE grade_label=:label AND is_active=1';
+                $params=['label'=>$value];
+                if($scaleName!==null&&$scaleName!==''){ $sql.=' AND scale_name=:scale'; $params['scale']=$scaleName; }
+                $sql.=' LIMIT 1';
+                $q=$this->database->getPdo()->prepare($sql);
+                $q->execute($params);
+                return $q->fetch()!==false;
+            } catch(\Throwable $e) { return false; }
+        }
+        if(in_array($section['evaluation_type'],['text','textarea','descriptive'],true)){ return mb_strlen($value)<=4000; }
         if(in_array($section['evaluation_type'],['grade','multiple_choice'],true)){
             $options=json_decode((string)($section['evaluation_options']??'[]'),true);
             if(!is_array($options)||$options===[]){ return false; }
@@ -1050,6 +1110,9 @@ final class EvaluationExcelService
     }
     private function normalize(array $section, string $value): float
     {
+        if(($section['evaluation_type']??'')==='overall_grade'){
+            return $this->lookupGradeValue($value,[$section]);
+        }
         if($section['evaluation_type']==='text'){ return 0.0; }
         if($section['evaluation_type']==='boolean'){ return in_array(mb_strtolower($value),['1','true','نعم'],true)?100.0:0.0; }
         if(in_array($section['evaluation_type'],['grade','multiple_choice'],true)){
@@ -1066,27 +1129,78 @@ final class EvaluationExcelService
             return round((float)$value,4);
         }
         $number=(float)$value;
-        if($section['evaluation_type']==='numeric'){
-            $min=(float)($section['min_value']??0);
-            $max=(float)($section['max_value']??100);
-            return $max>$min?round((($number-$min)/($max-$min))*100,4):0.0;
+        // CD-043 v40: تطابق Evaluation.php — النسبة المئوية تُحوَّل من نطاقها المخصص إلى 0..100،
+        // تماماً كما يفعل validate() أعلاه (كانت تُخزَّن خاماً قبل هذا الإصلاح).
+        if(in_array($section['evaluation_type'],['numeric','percentage'],true)){
+            $minRaw=$section['min_value']??null;
+            $maxRaw=$section['max_value']??null;
+            $min=($minRaw===null||$minRaw==='')?0.0:(float)$minRaw;
+            $max=($maxRaw===null||$maxRaw==='')?100.0:(float)$maxRaw;
+            // CD-043 v41: تقصّ دفاعي إلى النطاق (validate() يرفض أصلاً القيم خارج النطاق)
+            if($max>$min){ $number=max($min,min($max,$number)); return round((($number-$min)/($max-$min))*100,4); }
+            return 0.0;
         }
         return round($number,4);
     }
+    /**
+     * CD-043: قيمة التقدير الرقمية من grading_scales (تُستخدم للتحقق والتخزين).
+     */
+    private function lookupGradeValue(string $label, array $sections): float
+    {
+        $scaleName=null;
+        foreach($sections as $section){
+            if(($section['evaluation_type']??'')!=='overall_grade'){ continue; }
+            $options=json_decode((string)($section['evaluation_options']??'[]'),true);
+            if(is_array($options)&&!empty($options['scale_name'])){ $scaleName=(string)$options['scale_name']; break; }
+        }
+        try {
+            $sql='SELECT numeric_value FROM grading_scales WHERE grade_label=:label AND is_active=1';
+            $params=['label'=>$label];
+            if($scaleName!==null&&$scaleName!==''){ $sql.=' AND scale_name=:scale'; $params['scale']=$scaleName; }
+            $sql.=' ORDER BY sort_order ASC, id ASC LIMIT 1';
+            $q=$this->database->getPdo()->prepare($sql);
+            $q->execute($params);
+            $row=$q->fetch(PDO::FETCH_ASSOC);
+            return $row ? round((float)$row['numeric_value'],2) : 0.0;
+        } catch(\Throwable $e) { return 0.0; }
+    }
+    private function lookupGradeRow(string $label, array $sections): ?array
+    {
+        $scaleName = null;
+        foreach ($sections as $section) {
+            if (($section['evaluation_type'] ?? '') === 'overall_grade') { $scaleName = $section['scale_name'] ?? null; break; }
+        }
+        try {
+            $sql='SELECT grade_label, numeric_value, max_value FROM grading_scales WHERE grade_label=:label AND is_active=1';
+            $params=['label'=>$label];
+            if($scaleName!==null&&$scaleName!==''){ $sql.=' AND scale_name=:scale'; $params['scale']=$scaleName; }
+            $sql.=' ORDER BY sort_order ASC, id ASC LIMIT 1';
+            $q=$this->database->getPdo()->prepare($sql);
+            $q->execute($params);
+            $row=$q->fetch(\PDO::FETCH_ASSOC);
+            return $row ?: null;
+        } catch(\Throwable $e) { return null; }
+    }
     private function calculateFinalScore(int $evaluationId, int $templateId): float
     {
-        $query=$this->database->getPdo()->prepare('SELECT c.criterion_weight, cs.section_weight, COALESCE(ea.normalized_score, 0) AS normalized_score FROM criteria c JOIN criteria_sections cs ON cs.criterion_id = c.id LEFT JOIN evaluation_answers ea ON ea.section_id = cs.id AND ea.evaluation_id = :evaluation_id WHERE c.template_id = :template_id');
-        $query->execute(['evaluation_id'=>$evaluationId,'template_id'=>$templateId]);
-        $total=0.0;
-        foreach($query->fetchAll(PDO::FETCH_ASSOC) as $row){ $total+=((float)$row['normalized_score']*(float)$row['section_weight']/100)*((float)$row['criterion_weight']/100); }
-        return round($total,2);
+        // CD-043 P4: مفوّض إلى EvaluationCalculator (parity 100%).
+        return (float) \App\Services\EvaluationCalculator::calculate($evaluationId);
     }
     private function extractTemplateId(Worksheet $sheet, Spreadsheet $book): int
     {
-        $title=(string)$sheet->getCell('A1')->getValue();
-        if(preg_match('/معرف القالب:\s*(\d+)/u',$title,$matches)){ return (int)$matches[1]; }
-        $props=$book->getProperties()->getCustomProperties();
-        foreach($props as $propName){ if($propName==='TemplateId'){ return (int)$book->getProperties()->getCustomPropertyValue($propName); } }
+        $title = (string) $sheet->getCell('A1')->getValue();
+        if (preg_match('/معرف\s*القالب\s*:\s*(\d+)/u', $title, $matches)) {
+            return (int) $matches[1];
+        }
+        if (preg_match('/Template\s*ID\s*:\s*(\d+)/iu', $title, $matches)) {
+            return (int) $matches[1];
+        }
+        $props = $book->getProperties()->getCustomProperties();
+        foreach ($props as $propName) {
+            if ($propName === 'TemplateId') {
+                return (int) $book->getProperties()->getCustomPropertyValue($propName);
+            }
+        }
         return 0;
     }
     private function getTemplateOrFail(int $templateId): array
@@ -1098,205 +1212,17 @@ final class EvaluationExcelService
         return $template;
     }
     /**
-     * CD-042: describe a template's Excel structure for the visual preview panel.
-     * Generated by introspecting an in-memory buildTemplate() so the preview
-     * is guaranteed to match the downloaded file 100%.
+     * CD-043: وصف هيكل القالب للمعاينة — من نفس باني التصدير.
      */
     public function describeTemplateStructure(int $templateId, int $evaluatorEmployeeId = 0): array
     {
-        $book = $this->buildTemplate($templateId, $evaluatorEmployeeId, null, null, 2);
-        $sheet = $book->getActiveSheet();
-        $template = $this->getTemplateOrFail($templateId);
-        $sections = $this->getSectionsOrdered($templateId);
-        $targetType = $template['target_type'] ?? 'employee';
-
-        $colCount = (int) \PhpOffice\PhpSpreadsheet\Cell\Coordinate::columnIndexFromString($sheet->getHighestColumn());
-        // helper column is the last one (colCount), data columns = colCount-1
-        $dataColCount = $colCount - 1;
-        $fixedCount = 5;
-        $tailCount = 4;
-        $sectionCount = $dataColCount - $fixedCount - $tailCount;
-        if ($sectionCount < 0) { $sectionCount = 0; }
-
-        // merges: range => [rowspan, colspan] keyed by start cell
-        $mergeMap = [];
-        foreach ($sheet->getMergeCells() as $range) {
-            $parts = explode(':', $range);
-            if (count($parts) !== 2) { continue; }
-            [$sCol, $sRow] = \PhpOffice\PhpSpreadsheet\Cell\Coordinate::coordinateFromString($parts[0]);
-            [$eCol, $eRow] = \PhpOffice\PhpSpreadsheet\Cell\Coordinate::coordinateFromString($parts[1]);
-            $si = \PhpOffice\PhpSpreadsheet\Cell\Coordinate::columnIndexFromString($sCol);
-            $ei = \PhpOffice\PhpSpreadsheet\Cell\Coordinate::columnIndexFromString($eCol);
-            $mergeMap[$parts[0]] = ['rowspan' => ((int)$eRow - (int)$sRow + 1), 'colspan' => ($ei - $si + 1)];
-        }
-
-        $fixedLabels = [];
-        if ($targetType === 'course' || $targetType === 'workshop') {
-            $fixedLabels = ['عنوان ' . ($targetType === 'course' ? 'الدورة' : 'الورشة') . ' *', 'الفرع', 'القسم', 'تاريخ البداية', 'تاريخ النهاية'];
-        } elseif ($targetType === 'unit') {
-            $fixedLabels = ['نوع الوحدة *', 'رمز الوحدة *', 'الفترة *', 'الفرع', 'القسم'];
-        } elseif (in_array($targetType, ['employee_in_course', 'employee_in_workshop'], true)) {
-            $fixedLabels = ['الرقم الوظيفي *', 'الاسم الكامل *', 'معرف السياق *', 'الفرع', 'القسم'];
-        } else {
-            $fixedLabels = ['الرقم الوظيفي *', 'الاسم الكامل *', 'الصفة أو الكنية', 'الفرع *', 'القسم *'];
-        }
-        $tailLabels = ['ملاحظة عامة', 'تاريخ التقييم *', 'مسؤول التقييم *', 'الصفة'];
-
-        $columns = [];
-        // fixed
-        for ($i = 1; $i <= $fixedCount; $i++) {
-            $letter = \PhpOffice\PhpSpreadsheet\Cell\Coordinate::stringFromColumnIndex($i);
-            $cell = $letter . '3';
-            $label = (string) ($sheet->getCell($cell)->getValue() ?? '');
-            if ($label === '') { $label = $fixedLabels[$i - 1] ?? ''; }
-            $merge = $mergeMap[$cell] ?? ['rowspan' => 1, 'colspan' => 1];
-            $columns[] = [
-                'letter' => $letter,
-                'label' => $label,
-                'group' => '',
-                'kind' => 'fixed',
-                'required' => (strpos($label, '*') !== false),
-                'rowspan' => $merge['rowspan'],
-                'colspan' => $merge['colspan'],
-                'hint' => (string) ($sheet->getCell($letter . '5')->getValue() ?? ''),
-                'dropdown' => (stripos($label, 'فرع') !== false || stripos($label, 'قسم') !== false),
-                'options' => [],
-            ];
-        }
-        // sections
-        $grouped = [];
-        foreach ($sections as $section) {
-            $cName = $section['criterion_name'];
-            if (!isset($grouped[$cName])) {
-                $grouped[$cName] = ['weight' => $section['criterion_weight'], 'sections' => []];
-            }
-            $grouped[$cName]['sections'][] = $section;
-        }
-        $secIdx = 0;
-        for ($i = $fixedCount + 1; $i <= $fixedCount + $sectionCount; $i++) {
-            $letter = \PhpOffice\PhpSpreadsheet\Cell\Coordinate::stringFromColumnIndex($i);
-            $cell4 = $letter . '4';
-            $label = (string) ($sheet->getCell($cell4)->getValue() ?? '');
-            $groupLabel = (string) ($sheet->getCell($letter . '3')->getValue() ?? '');
-            $merge4 = $mergeMap[$cell4] ?? ['rowspan' => 1, 'colspan' => 1];
-            // find section by index
-            $section = $sections[$secIdx] ?? null;
-            $secIdx++;
-            $options = [];
-            if (is_array($section)) {
-                $opts = json_decode((string)($section['evaluation_options'] ?? '[]'), true);
-                if (is_array($opts)) {
-                    foreach ($opts as $opt) {
-                        if (is_array($opt) && isset($opt['label'])) { $options[] = (string)$opt['label']; }
-                        elseif (is_string($opt)) { $options[] = $opt; }
-                    }
-                }
-            }
-            $columns[] = [
-                'letter' => $letter,
-                'label' => $label,
-                'group' => $section['criterion_name'] ?? '',
-                'kind' => 'section',
-                'required' => (strpos($label, '*') !== false),
-                'rowspan' => $merge4['rowspan'],
-                'colspan' => $merge4['colspan'],
-                'hint' => (string) ($sheet->getCell($letter . '5')->getValue() ?? ''),
-                'dropdown' => in_array(($section['evaluation_type'] ?? ''), ['grade', 'multiple_choice', 'boolean'], true),
-                'options' => $options,
-                'section_id' => $section ? (int)$section['id'] : null,
-                'section_type' => $section['evaluation_type'] ?? null,
-                'section_name' => $section['section_name'] ?? null,
-            ];
-        }
-        // tail
-        $tailStart = $fixedCount + $sectionCount + 1;
-        for ($j = 0; $j < $tailCount; $j++) {
-            $i = $tailStart + $j;
-            $letter = \PhpOffice\PhpSpreadsheet\Cell\Coordinate::stringFromColumnIndex($i);
-            $cell = $letter . '3';
-            $label = (string) ($sheet->getCell($cell)->getValue() ?? '');
-            if ($label === '') { $label = $tailLabels[$j] ?? ''; }
-            $merge = $mergeMap[$cell] ?? ['rowspan' => 1, 'colspan' => 1];
-            $columns[] = [
-                'letter' => $letter,
-                'label' => $label,
-                'group' => '',
-                'kind' => 'tail',
-                'required' => (strpos($label, '*') !== false),
-                'rowspan' => $merge['rowspan'],
-                'colspan' => $merge['colspan'],
-                'hint' => (string) ($sheet->getCell($letter . '5')->getValue() ?? ''),
-                'dropdown' => false,
-                'options' => [],
-            ];
-        }
-
-        $sectionsOut = [];
-        foreach ($grouped as $cName => $group) {
-            $sectionsOut[] = [
-                'name' => $cName,
-                'weight' => (float) $group['weight'],
-                'count' => count($group['sections']),
-            ];
-        }
-
-        $branches = $this->getBranchNames();
-        $departments = $this->getDepartmentNames();
-
-        // sample rows (demo)
-        $sampleRows = [];
-        $demo = [];
-        foreach ($columns as $col) {
-            $letter = $col['letter'];
-            $val = '';
-            if ($col['kind'] === 'fixed') {
-                $lab = $col['label'];
-                if (stripos($lab, 'رقم') !== false) { $val = 'EMP-101'; }
-                elseif (stripos($lab, 'اسم') !== false && stripos($lab, 'مقي') === false) { $val = 'أحمد العتيبي'; }
-                elseif (stripos($lab, 'فرع') !== false) { $val = $branches[0] ?? 'الرياض'; }
-                elseif (stripos($lab, 'قسم') !== false) { $val = $departments[0] ?? 'تقنية المعلومات'; }
-                elseif (stripos($lab, 'صفة') !== false || stripos($lab, 'كنية') !== false) { $val = 'موظف'; }
-            } elseif ($col['kind'] === 'section') {
-                $t = $col['section_type'] ?? 'percentage';
-                if ($t === 'percentage') { $val = '85'; }
-                elseif ($t === 'numeric') { $val = '8'; }
-                elseif ($t === 'boolean') { $val = 'نعم'; }
-                elseif (in_array($t, ['grade', 'multiple_choice'], true)) { $val = $col['options'][0] ?? 'ممتاز'; }
-                elseif (in_array($t, ['textarea', 'text'], true)) { $val = 'نص نموذجي'; }
-                else { $val = ''; }
-            } elseif ($col['kind'] === 'tail') {
-                $lab = $col['label'];
-                if (stripos($lab, 'ملاحظة') !== false) { $val = 'أداء ممتاز'; }
-                elseif (stripos($lab, 'تاريخ') !== false) { $val = date('Y-m-d'); }
-                elseif (stripos($lab, 'مقي') !== false) { $val = 'عبدالله السبيعي'; }
-                elseif (stripos($lab, 'صفة') !== false) { $val = 'مدير قسم'; }
-            }
-            $demo[$letter] = $val;
-        }
-        $sampleRows[] = $demo;
-        // "new employee" variant
-        $demo2 = $demo;
-        if (isset($demo2['A'])) { $demo2['A'] = 'EMP-999'; }
-        if (isset($demo2['B'])) { $demo2['B'] = '＋ موظف جديد'; }
-        $sampleRows[] = $demo2;
-
-        return [
-            'target_type' => $targetType,
-            'template_name' => $template['template_name'],
-            'fixed_count' => $fixedCount,
-            'section_count' => $sectionCount,
-            'tail_count' => $tailCount,
-            'columns' => $columns,
-            'sections' => $sectionsOut,
-            'dropdowns' => [
-                'branches' => $branches,
-                'departments' => $departments,
-            ],
-            'sample_rows' => $sampleRows,
-        ];
+        return $this->builder->describe($templateId, $evaluatorEmployeeId);
     }
 
-
+    /**
+     * CD-042 legacy: kept as a reference during the CD-043 transition.
+     * Not called by the application; scheduled for removal in P5.
+     */
     private function getSectionsOrdered(int $templateId): array
     {
         $query=$this->database->getPdo()->prepare('SELECT cs.*, c.criterion_name, c.criterion_weight, c.order_index AS criterion_order FROM criteria_sections cs JOIN criteria c ON c.id = cs.criterion_id WHERE c.template_id = :template_id ORDER BY c.order_index ASC, cs.order_index ASC, cs.id ASC');
@@ -1312,20 +1238,65 @@ final class EvaluationExcelService
     private function getBranchNames(): array { return array_keys($this->getBranchMap()); }
     private function getDepartmentMap(): array
     {
-        $rows=$this->database->getPdo()->query('SELECT id, name FROM departments')->fetchAll(PDO::FETCH_ASSOC);
-        $map=[]; foreach($rows as $row){ $map[trim((string)$row['name'])]=(int)$row['id']; }
+        // DIR-UAT-FIXES-PHASE2/1.3: خريطة الأقسام مقيّدة بالفرع — المفتاح (branch_id|name).
+        // تبقى الأسماء الفريدة متاحة كمفاتيح مسطحة للتوافق مع المسارات القديمة.
+        $rows=$this->database->getPdo()->query('SELECT id, name, branch_id FROM departments')->fetchAll(PDO::FETCH_ASSOC);
+        $map=[]; $byName=[];
+        foreach($rows as $row){
+            $name=trim((string)$row['name']);
+            $branchId=$row['branch_id']!==null?(int)$row['branch_id']:0;
+            $map[$branchId.'|'.$name]=(int)$row['id'];
+            $byName[$name][]= (int)$row['id'];
+        }
+        foreach($byName as $name=>$ids){
+            if(count($ids)===1){ $map[$name]=$ids[0]; }
+        }
         return $map;
     }
     private function getDepartmentNames(): array { return array_keys($this->getDepartmentMap()); }
+
+    /**
+     * DIR-UAT-FIXES-PHASE2/1.3: حل قسم مقيد بالفرع.
+     * عند وجود branchId لا يُقبل إلا قسم تابع لنفس الفرع؛ وإلا null.
+     */
+    private function resolveDepartmentId(array $departmentMap, string $departmentName, ?int $branchId): ?int
+    {
+        $departmentName=trim($departmentName);
+        if($departmentName===''){ return null; }
+        if($branchId!==null){
+            $key=((int)$branchId).'|'.$departmentName;
+            return isset($departmentMap[$key]) ? (int)$departmentMap[$key] : null;
+        }
+        return isset($departmentMap[$departmentName]) ? (int)$departmentMap[$departmentName] : null;
+    }
+
+    /** هل يوجد قسم بهذا الاسم في أي فرع؟ (لتمييز "غير موجود" عن "لا يتبع الفرع"). */
+    private function departmentNameExists(array $departmentMap, string $departmentName): bool
+    {
+        $departmentName=trim($departmentName);
+        if($departmentName===''){ return false; }
+        if(isset($departmentMap[$departmentName])){ return true; }
+        $suffix='|'.$departmentName;
+        foreach($departmentMap as $key=>$id){
+            if(is_string($key) && substr($key,-strlen($suffix))===$suffix){ return true; }
+        }
+        return false;
+    }
     /**
      * جلب branch_id لقسم معين — للتحقق من تبعية القسم للفرع.
      * @param string $deptName اسم القسم
      * @return int|null معرف الفرع أو null
      */
-    private function getDepartmentBranchId(string $deptName): ?int
+    private function getDepartmentBranchId(string $deptName, ?int $branchId = null): ?int
     {
-        $q=$this->database->getPdo()->prepare('SELECT branch_id FROM departments WHERE name=:name LIMIT 1');
-        $q->execute(['name'=>$deptName]);
+        // DIR-UAT-FIXES-PHASE2/1.3: القيد بالفرع عند توفره.
+        if($branchId!==null){
+            $q=$this->database->getPdo()->prepare('SELECT branch_id FROM departments WHERE name=:name AND branch_id=:bid LIMIT 1');
+            $q->execute(['name'=>$deptName,'bid'=>$branchId]);
+        } else {
+            $q=$this->database->getPdo()->prepare('SELECT branch_id FROM departments WHERE name=:name LIMIT 1');
+            $q->execute(['name'=>$deptName]);
+        }
         $r=$q->fetch(PDO::FETCH_ASSOC);
         return $r ? (int)$r['branch_id'] : null;
     }
@@ -1357,7 +1328,57 @@ final class EvaluationExcelService
         }
         $q=$pdo->prepare('SELECT e.*, b.name AS branch_name, d.name AS department_name FROM employees e LEFT JOIN branches b ON b.id=e.branch_id LEFT JOIN departments d ON d.id=e.department_id WHERE e.full_name=:name LIMIT 1');
         $q->execute(['name'=>$fullName]);
-        return $q->fetch(PDO::FETCH_ASSOC);
+        $r=$q->fetch(PDO::FETCH_ASSOC);
+        if($r!==false) return $r;
+        // CD-043 P3: مطابقة after تطبيع الاسم (§10.2 حالة 12) — fallback.
+        return $this->findEmployeeByNameNormalized($fullName, $branchName, $departmentName);
+    }
+    private function findEmployeeByNameNormalized(string $fullName, string $branchName='', string $departmentName=''): array|false
+    {
+        $pdo=$this->database->getPdo();
+        $sql='SELECT e.*, b.name AS branch_name, d.name AS department_name FROM employees e LEFT JOIN branches b ON b.id=e.branch_id LEFT JOIN departments d ON d.id=e.department_id WHERE 1=1';
+        $params=[];
+        if($branchName!==''){ $sql.=' AND (b.name=:branch OR b.name IS NULL)'; $params['branch']=$branchName; }
+        if($departmentName!==''){ $sql.=' AND (d.name=:dept OR d.name IS NULL)'; $params['dept']=$departmentName; }
+        $q=$pdo->prepare($sql); $q->execute($params);
+        foreach($q->fetchAll(PDO::FETCH_ASSOC) as $row){
+            if(EmployeeMatcher::namesEqual($fullName, (string)($row['full_name']??''))){
+                return $row;
+            }
+        }
+        return false;
+    }
+    /**
+     * DIR-UAT-FIXES-ADDITIONAL/D: تطابق مطبّع (اسم + فرع + قسم) مع اختلاف حرفي.
+     *
+     * - يُعيد false إذا كان الاسم الحرفي مطابقاً تماماً (إعادة استخدام طبيعية).
+     * - يُعيد صف الموظف إذا تساوى الاسم بعد التطبيع العربي لكن اختلف حرفياً
+     *   (همزات/تاء مربوطة/ألف مقصورة/تشكيل/مسافات/ترقيم) — لمنع إنشاء مكرر.
+     * - يُعيد false إذا غاب الفرع أو القسم (لا يمكن إثبات «نفس الفرع/القسم»).
+     */
+    private function findNormalizedDuplicateInScope(string $fullName, string $branchName, string $departmentName): array|false
+    {
+        if ($fullName === '' || $branchName === '' || $departmentName === '') {
+            return false;
+        }
+        $q = $this->database->getPdo()->prepare(
+            'SELECT e.id, e.emp_code, e.full_name, b.name AS branch_name, d.name AS department_name
+               FROM employees e
+               LEFT JOIN branches b ON b.id = e.branch_id
+               LEFT JOIN departments d ON d.id = e.department_id
+              WHERE b.name = :branch AND d.name = :dept'
+        );
+        $q->execute(['branch' => $branchName, 'dept' => $departmentName]);
+        foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $rowName = trim((string)($row['full_name'] ?? ''));
+            if ($rowName === '' || $rowName === $fullName) {
+                continue;
+            }
+            if (EmployeeMatcher::namesEqual($fullName, $rowName)) {
+                return $row;
+            }
+        }
+        return false;
     }
     private function findEmployeesByName(string $fullName): array
     {
@@ -1390,167 +1411,20 @@ final class EvaluationExcelService
     }
     private function sectionHint(array $section): string
     {
-        return match($section['evaluation_type']){
-            'numeric'=>'رقم بين '.($section['min_value']??0).' و '.($section['max_value']??100),
+        $type = (string)($section['evaluation_type'] ?? '');
+        if (in_array($type, ['text','textarea','descriptive'], true)) { return 'نص حتى 4000 حرف'; }
+        return match($type){
+            'numeric'=>'قيمة بين '.($section['min_value']??0).' و '.($section['max_value']??100),
             'percentage'=>'نسبة 0-100',
             'grade','multiple_choice'=>'اختر من القائمة',
             'boolean'=>'نعم أو لا',
-            'text'=>'نص حتى 4000 حرف',
-            'scale'=>'قيمة رقمية',
+            'scale'=>'سلم تقدير',
             default=>'',
         };
-    }
-    private function applyDropdowns(Worksheet $sheet, array $branches, array $departments, array $sections, int $startRow, int $endRow, int $tailStartCol, array $sectionColMap = []): void
-    {
-        $branchList='"'.implode(',',array_map(fn($v)=>str_replace('"','""',$v),$branches)).'"';
-        $helperCol=$this->colLetter($tailStartCol + 4);
-        for($row=$startRow;$row<=$endRow;$row++){
-            $bv=$sheet->getCell('D'.$row)->getDataValidation(); $bv->setType(DataValidation::TYPE_LIST); $bv->setErrorStyle(DataValidation::STYLE_STOP); $bv->setAllowBlank(true); $bv->setShowDropDown(true); $bv->setFormula1($branchList); $bv->setShowErrorMessage(true); $bv->setErrorTitle('فرع غير صالح'); $bv->setError('اختر فرعاً من القائمة.');
-            $dv=$sheet->getCell('E'.$row)->getDataValidation(); $dv->setType(DataValidation::TYPE_LIST); $dv->setErrorStyle(DataValidation::STYLE_STOP); $dv->setAllowBlank(true); $dv->setShowDropDown(true); $dv->setFormula1('INDIRECT("Dept_"&'.$helperCol.$row.')'); $dv->setShowErrorMessage(true); $dv->setErrorTitle('قسم غير صالح'); $dv->setError('اختر قسماً تابعاً للفرع المختار في نفس الصف.');
-        }
-        foreach($sections as $idx=>$section){
-            // CD-042: use sectionColMap if available (accounts for notes columns)
-            $colNum = !empty($sectionColMap) ? ($sectionColMap[$idx] ?? (6 + $idx)) : (6 + $idx);
-            $colLetter=$this->colLetter($colNum);
-            $range=$colLetter.$startRow.':'.$colLetter.$endRow;
-            if($section['evaluation_type']==='numeric'){
-                $min=$section['min_value']??0; $max=$section['max_value']??100;
-                $sheet->getStyle($range)->getNumberFormat()->setFormatCode('0.00');
-                for($row=$startRow;$row<=$endRow;$row++){ $v=$sheet->getCell($colLetter.$row)->getDataValidation(); $v->setType(DataValidation::TYPE_DECIMAL); $v->setErrorStyle(DataValidation::STYLE_STOP); $v->setAllowBlank(true); $v->setOperator(DataValidation::OPERATOR_BETWEEN); $v->setFormula1((string)$min); $v->setFormula2((string)$max); $v->setShowErrorMessage(true); $v->setErrorTitle('قيمة خارج النطاق'); $v->setError('أدخل رقماً بين '.$min.' و '.$max.'.'); }
-            } elseif($section['evaluation_type']==='percentage'){
-                $sheet->getStyle($range)->getNumberFormat()->setFormatCode('0');
-                for($row=$startRow;$row<=$endRow;$row++){ $v=$sheet->getCell($colLetter.$row)->getDataValidation(); $v->setType(DataValidation::TYPE_WHOLE); $v->setErrorStyle(DataValidation::STYLE_STOP); $v->setAllowBlank(true); $v->setOperator(DataValidation::OPERATOR_BETWEEN); $v->setFormula1('0'); $v->setFormula2('100'); $v->setShowErrorMessage(true); $v->setErrorTitle('نسبة غير صالحة'); $v->setError('أدخل نسبة بين 0 و 100.'); }
-            } elseif(in_array($section['evaluation_type'],['grade','multiple_choice'],true)){
-                $options=json_decode((string)($section['evaluation_options']??'[]'),true);
-                $labels=[];
-                if(is_array($options)){ foreach($options as $opt){ if(is_array($opt)&&isset($opt['label'])){ $labels[]=(string)$opt['label']; } elseif(is_string($opt)){ $labels[]=$opt; } } }
-                if($labels!==[]){
-                    $listFormula='"'.implode(',',array_map(fn($v)=>str_replace('"','""',$v),$labels)).'"';
-                    for($row=$startRow;$row<=$endRow;$row++){ $v=$sheet->getCell($colLetter.$row)->getDataValidation(); $v->setType(DataValidation::TYPE_LIST); $v->setErrorStyle(DataValidation::STYLE_STOP); $v->setAllowBlank(true); $v->setShowDropDown(true); $v->setFormula1($listFormula); $v->setShowErrorMessage(true); $v->setErrorTitle('تقدير غير صالح'); $v->setError('اختر من القائمة: '.implode('، ',$labels)); }
-                }
-            } elseif($section['evaluation_type']==='boolean'){
-                for($row=$startRow;$row<=$endRow;$row++){ $v=$sheet->getCell($colLetter.$row)->getDataValidation(); $v->setType(DataValidation::TYPE_LIST); $v->setErrorStyle(DataValidation::STYLE_STOP); $v->setAllowBlank(true); $v->setShowDropDown(true); $v->setFormula1('"نعم,لا"'); $v->setShowErrorMessage(true); $v->setErrorTitle('قيمة غير صالحة'); $v->setError('اختر: نعم أو لا.'); }
-            }
-        }
-        $dateCol=$this->colLetter($tailStartCol+1);
-        for($row=$startRow;$row<=$endRow;$row++){
-            $v=$sheet->getCell($dateCol.$row)->getDataValidation();
-            $v->setType(DataValidation::TYPE_CUSTOM);
-            $v->setErrorStyle(DataValidation::STYLE_INFORMATION);
-            $v->setAllowBlank(false);
-            $v->setShowDropDown(false);
-            $v->setFormula1('LEN('.$dateCol.$row.')>0');
-            $v->setShowErrorMessage(false);
-            $v->setShowInputMessage(true);
-            $v->setPromptTitle('تاريخ التقييم');
-            $v->setPrompt('يقبل YYYY-MM-DD أو DD-MM-YYYY مثال 2026-05-20 أو 20-05-2026');
-        }
-    }
-    private function applyTrainingDropdowns(Worksheet $sheet, array $branches, array $departments, int $startRow, int $endRow): void
-    {
-        $branchList='"'.implode(',',array_map(fn($v)=>str_replace('"','""',$v),$branches)).'"';
-        $deptList='"'.implode(',',array_map(fn($v)=>str_replace('"','""',$v),$departments)).'"';
-        for($row=$startRow;$row<=$endRow;$row++){
-            $bv=$sheet->getCell('B'.$row)->getDataValidation(); $bv->setType(DataValidation::TYPE_LIST); $bv->setErrorStyle(DataValidation::STYLE_STOP); $bv->setAllowBlank(true); $bv->setShowDropDown(true); $bv->setFormula1($branchList); $bv->setShowErrorMessage(true); $bv->setErrorTitle('فرع غير صالح'); $bv->setError('اختر فرعاً من القائمة.');
-            $cv=$sheet->getCell('C'.$row)->getDataValidation(); $cv->setType(DataValidation::TYPE_LIST); $cv->setErrorStyle(DataValidation::STYLE_STOP); $cv->setAllowBlank(true); $cv->setShowDropDown(true); $cv->setFormula1($deptList); $cv->setShowErrorMessage(true); $cv->setErrorTitle('قسم غير صالح'); $cv->setError('اختر قسماً من القائمة.');
-        }
-    }
-    private function applyDuplicateFormatting(Worksheet $sheet, int $startRow, int $endRow): void
-    {
-        $condA=new Conditional(); $condA->setConditionType(Conditional::CONDITION_EXPRESSION); $condA->setOperatorType(Conditional::OPERATOR_NONE); $condA->addCondition('COUNTIF($A$'.$startRow.':$A$'.$endRow.',A'.$startRow.')>1'); $condA->getStyle()->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('FECACA'); $condA->getStyle()->getFont()->getColor()->setRGB('991B1B'); $condA->setStopIfTrue(false);
-        $condB=new Conditional(); $condB->setConditionType(Conditional::CONDITION_EXPRESSION); $condB->setOperatorType(Conditional::OPERATOR_NONE); $condB->addCondition('AND($A'.$startRow.'="",COUNTIF($B$'.$startRow.':$B$'.$endRow.',B'.$startRow.')>1)'); $condB->getStyle()->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('FECACA'); $condB->getStyle()->getFont()->getColor()->setRGB('991B1B'); $condB->setStopIfTrue(false);
-        $sheet->getStyle('A'.$startRow.':A'.$endRow)->setConditionalStyles([$condA]);
-        $sheet->getStyle('B'.$startRow.':B'.$endRow)->setConditionalStyles([$condB]);
-    }
-    private function applyDateFormatting(Worksheet $sheet, int $startRow, int $endRow, int $tailStartCol): void
-    {
-        $dateCol=$this->colLetter($tailStartCol+1);
-        $sheet->getStyle($dateCol.$startRow.':'.$dateCol.$endRow)->getNumberFormat()->setFormatCode('yyyy-mm-dd');
-    }
-    /**
-     * بناء ورقة __lookup المخفية مع نطاقات Dept_{branchId} للفلترة الديناميكية.
-     * الورقة مقفلة ومخفية ولا تدخل نطاق الطباعة — تُستخدم عبر INDIRECT في العمود E.
-     * @param Spreadsheet $book المصنف الحالي
-     * @return void
-     */
-    private function buildLookupSheet(Spreadsheet $book): void
-    {
-        $lookup=$book->createSheet();
-        $lookup->setTitle(self::LOOKUP_SHEET);
-        $lookup->setSheetState(Worksheet::SHEETSTATE_HIDDEN);
-        $pdo=$this->database->getPdo();
-        $branches=$pdo->query('SELECT id, name FROM branches ORDER BY id')->fetchAll(PDO::FETCH_ASSOC);
-        $lookup->setCellValue('A1', 'branch_id');
-        $lookup->setCellValue('B1', 'branch_name');
-        $row=2;
-        foreach($branches as $br){
-            $lookup->setCellValue('A'.$row, (int)$br['id']);
-            $lookup->setCellValue('B'.$row, (string)$br['name']);
-            $row++;
-        }
-        $colIdx=3;
-        foreach($branches as $br){
-            $bid=(int)$br['id'];
-            $depts=$pdo->prepare('SELECT name FROM departments WHERE branch_id=:bid ORDER BY name');
-            $depts->execute(['bid'=>$bid]);
-            $names=$depts->fetchAll(PDO::FETCH_COLUMN);
-            if($names===[]){
-                $colLetter=$this->colLetter($colIdx);
-                $lookup->setCellValue($colLetter.'1', 'Dept_'.$bid);
-                $book->addNamedRange(new NamedRange('Dept_'.$bid, $lookup, $colLetter.'2:'.$colLetter.'2'));
-                $lookup->setCellValue($colLetter.'2', '');
-                $colIdx++;
-                continue;
-            }
-            $colLetter=$this->colLetter($colIdx);
-            $lookup->setCellValue($colLetter.'1', 'Dept_'.$bid);
-            $r=2;
-            foreach($names as $nm){
-                $lookup->setCellValue($colLetter.$r, (string)$nm);
-                $r++;
-            }
-            $book->addNamedRange(new NamedRange('Dept_'.$bid, $lookup, $colLetter.'2:'.$colLetter.($r-1)));
-            $colIdx++;
-        }
-        $lookup->getProtection()->setSheet(true);
-        $lookup->getProtection()->setPassword(self::SHEET_PASSWORD);
-    }
-    private function getPrefillEmployees(?int $branchId, ?int $departmentId, int $limit = 100): array
-    {
-        $pdo=$this->database->getPdo();
-        $limit=max(1, min($limit, self::MAX_ROWS_LIMIT));
-        $sql='SELECT e.emp_code, e.full_name, e.nickname, b.name AS branch_name, d.name AS department_name FROM employees e LEFT JOIN branches b ON b.id=e.branch_id LEFT JOIN departments d ON d.id=e.department_id WHERE e.is_active=1';
-        $params=[];
-        if($departmentId!==null && $departmentId>0){ $sql.=' AND e.department_id=:dept'; $params['dept']=$departmentId; }
-        elseif($branchId!==null && $branchId>0){ $sql.=' AND e.branch_id=:branch'; $params['branch']=$branchId; }
-        else { return []; }
-        $sql.=' ORDER BY e.full_name ASC LIMIT '.(int)$limit;
-        $stmt=$pdo->prepare($sql);
-        $stmt->execute($params);
-        return $stmt->fetchAll(PDO::FETCH_ASSOC);
     }
     private function colLetter(int $colIndex): string
     {
         $letter=''; while($colIndex>0){ $colIndex--; $letter=chr(65+($colIndex%26)).$letter; $colIndex=(int)($colIndex/26); } return $letter;
     }
 
-    /**
-     * CD-042: Write a criterion header (merged across its sections + notes columns)
-     */
-    private function writeCriterionHeader(Worksheet $sheet, int $startCol, int $endCol, string $cName, float $weight): void
-    {
-        $startLetter = $this->colLetter($startCol);
-        $endLetter = $this->colLetter($endCol);
-        $weightText = number_format($weight, 0) . '%';
-        $criterionLabel = $cName . ' (' . $weightText . ')';
-        $sheet->setCellValue($startLetter . '3', $criterionLabel);
-        if ($endCol > $startCol) {
-            $sheet->mergeCells($startLetter . '3:' . $endLetter . '3');
-        }
-        $range = $startLetter . '3:' . $endLetter . '3';
-        $sheet->getStyle($range)->getFont()->setBold(true)->setSize(9)->getColor()->setRGB('FFFFFF');
-        $sheet->getStyle($range)->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('0F5B50');
-        $sheet->getStyle($range)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER)->setVertical(Alignment::VERTICAL_CENTER)->setWrapText(true);
-        $sheet->getStyle($range)->getBorders()->getAllBorders()->setBorderStyle(Border::BORDER_THIN)->getColor()->setRGB('0F5B50');
-    }
 }

@@ -103,7 +103,18 @@ document.addEventListener('DOMContentLoaded', function() {
         if (!criterion) return;
 
         // CD-023: "التقدير العام" لا يُسمح بإضافته أكثر من مرة في القالب
+                const _modeNow = (document.getElementById('evaluation_mode') || {}).value || 'general';
+        // DIR-UAT-FIXES-PHASE2/2.2: توحيد النوع النصي إلى textarea فقط (text لم يعد مدعوماً).
+        if (_modeNow === 'descriptive' && sectionType !== 'textarea') {
+            alert('في النمط الوصفي يُسمح فقط بالأقسام النصية (نص طويل/Textarea).');
+            return;
+        }
         if (sectionType === 'overall_grade') {
+            alert('قسم التقدير العام لم يعد يُضاف داخل القالب. يتم اختياره ديناميكياً عند إدخال التقييم.');
+            return;
+        }
+
+if (sectionType === 'overall_grade') {
             const exists = formStructure.criteria.some(c =>
                 (c.sections || []).some(s => s.sectionType === 'overall_grade')
             );
@@ -115,7 +126,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
         sectionCounter++;
         // CD-023: الأنواع غير المرجَّحة (لا وزن لها)
-        const nonWeighted = (sectionType === 'helper' || sectionType === 'textarea' || sectionType === 'text' || sectionType === 'overall_grade');
+        const nonWeighted = (sectionType === 'helper' || sectionType === 'textarea' || sectionType === 'overall_grade');
         const newSection = { 
             id: `s_${sectionCounter}`, 
             type: 'section', 
@@ -127,15 +138,18 @@ document.addEventListener('DOMContentLoaded', function() {
             notesRequired: false, 
             notesPlaceholder: 'اكتب ملاحظاتك هنا...', 
             options: (sectionType === 'grade') ? [{ label: 'جيد', value: 100 }, { label: 'متوسط', value: 64 }, { label: 'ضعيف', value: 34 }] : [], 
-            min_value: (sectionType === 'numeric' || sectionType === 'helper') ? 0 : null, 
-            max_value: (sectionType === 'numeric' || sectionType === 'helper') ? 999999 : null,
+            // CD-043 v40: النسبة المئوية لها نطاق افتراضي 0..100 مثلما يتوقع المحرك EvaluationCalculator
+            // DIR-TEMPLATE-BUILDER-COMPREHENSIVE-FIX-V1.0/1.2: numeric default 0-100; helper remains 0-999999 (calculation helper)
+            min_value: (sectionType === 'numeric' || sectionType === 'helper' || sectionType === 'percentage') ? 0 : null,
+            max_value: (sectionType === 'numeric' || sectionType === 'percentage') ? 100 : (sectionType === 'helper' ? 999999 : null),
             formula: (sectionType === 'formula') ? '' : null,
             formulaDisplay: (sectionType === 'formula') ? '' : null,
             readonly: (sectionType === 'formula' || sectionType === 'auto') ? true : false,
             autoSource: (sectionType === 'auto') ? 'employee_count' : null,
             isHelper: (sectionType === 'helper') ? true : false,
             // CD-023: خصائص القسم النصي
-            maxChars: (sectionType === 'textarea') ? 1000 : null,
+            // DIR-TEMPLATE-BUILDER-COMPREHENSIVE-FIX-V1.0/1.3: textarea default max chars 4000
+            maxChars: (sectionType === 'textarea') ? 4000 : null,
             required: (sectionType === 'textarea') ? false : null,
             // CD-023: خصائص التقدير العام — سلم التقديرات المختار
             scaleName: (sectionType === 'overall_grade') ? (gradingScaleNames[0] || 'السلم الخماسي') : null
@@ -174,24 +188,38 @@ document.addEventListener('DOMContentLoaded', function() {
         }
     }
 
+    // DIR-UAT-FIXES-PHASE2/1.1: تقريب الوزن إلى منزلتين عشريتين.
+    function roundWeight2(value) {
+        return Math.round((parseFloat(value) || 0) * 100) / 100;
+    }
+
+    // DIR-UAT-FIXES-PHASE2/1.1: توزيع الباقي الأكبر على منزلتين بحيث يكون المجموع 100 بالضبط.
+    // مثال (3 عناصر): 33.33، 33.33، 33.34.
+    function distributeWeights(items) {
+        const count = items.length;
+        if (count <= 0) return;
+        const baseCents = Math.floor(10000 / count);
+        const remainderCents = 10000 - (baseCents * count);
+        items.forEach((item, index) => {
+            // تُمنح السنتات المتبقية للعناصر الأخيرة (يطابق 33.33/33.33/33.34).
+            const cents = baseCents + (index >= count - remainderCents ? 1 : 0);
+            item.weight = cents / 100;
+        });
+    }
+
     function handleAutomaticWeightDistribution(criterion = null) {
         if (!elements.autoDistributeToggle.checked) return;
         // CD-023: الأنواع غير المرجَّحة تُستثنى من توزيع الأوزان
         const nonWeightedTypes = ['helper', 'textarea', 'text', 'overall_grade'];
         const isNonWeighted = (item) => nonWeightedTypes.indexOf(item.sectionType) !== -1;
-        const list = criterion ? criterion.sections : formStructure.criteria;
         if (criterion) {
-            const weighted = list.filter(s => !isNonWeighted(s));
-            const count = weighted.length;
-            if (count === 0) return;
-            const weight = 100 / count;
-            list.forEach(item => { item.weight = isNonWeighted(item) ? 0 : weight; });
+            const weighted = criterion.sections.filter(s => !isNonWeighted(s));
+            if (weighted.length === 0) return;
+            distributeWeights(weighted);
+            criterion.sections.forEach(item => { if (isNonWeighted(item)) item.weight = 0; });
         } else {
-            // على مستوى المعايير: المعايير التي تحتوي أقساماً نصية فقط لا تُوزَّع
-            const count = list.length;
-            if (count === 0) return;
-            const weight = 100 / count;
-            list.forEach(item => { item.weight = weight; });
+            if (formStructure.criteria.length === 0) return;
+            distributeWeights(formStructure.criteria);
         }
     }
 
@@ -217,9 +245,8 @@ function handleManualWeightChange(id, newWeight, isCriterion) {
         // 1. تحويل الوزن الجديد إلى رقم عشري.
         let weightValue = parseFloat(newWeight) || 0;
         
-        // 2. تقريب الرقم إلى 7 خانات عشرية لتجنب أخطاء الدقة.
-        //    استخدام toFixed() يعيد سلسلة نصية، لذا نعيد تحويلها إلى رقم.
-        weightValue = parseFloat(weightValue.toFixed(7));
+        // 2. DIR-UAT-FIXES-PHASE2/1.1: توحيد الأوزان إلى منزلتين عشريتين.
+        weightValue = roundWeight2(weightValue);
 
         // 3. تحديث وزن العنصر بالقيمة الدقيقة والمقربة.
         target.weight = weightValue;
@@ -319,8 +346,12 @@ function handleManualWeightChange(id, newWeight, isCriterion) {
                 propertiesHTML += `<hr><h6><i class="fas fa-star text-warning"></i> إعدادات خيارات التقدير</h6><div id="grade-options-container">`;
                 (selectedElement.options || []).forEach((option, index) => { propertiesHTML += `<div class="input-group input-group-sm mb-2 grade-option-row"><input type="text" class="form-control option-label" placeholder="التسمية" value="${option.label || ''}" data-index="${index}"><input type="number" class="form-control option-value" placeholder="القيمة" value="${option.value || ''}" data-index="${index}"><button class="btn btn-outline-danger remove-option-btn" title="حذف" data-index="${index}"><i class="fas fa-times"></i></button></div>`; });
                 propertiesHTML += `</div><button class="btn btn-sm btn-outline-primary w-100" id="add-option-btn"><i class="fas fa-plus"></i> إضافة خيار</button>`;
+            } else if (selectedElement.sectionType === 'percentage') {
+                // CD-043 v40: نطاق النسبة المئوية قابل للضبط (الافتراضي 0..100)
+                propertiesHTML += `<hr><h6><i class="fas fa-percent text-success"></i> إعدادات النطاق المئوي</h6><div class="row g-2"><div class="col"><label class="form-label form-label-sm">القيمة الدنيا</label><input type="number" class="form-control form-control-sm" data-prop="min_value" value="${selectedElement.min_value ?? 0}"></div><div class="col"><label class="form-label form-label-sm">القيمة القصوى</label><input type="number" class="form-control form-control-sm" data-prop="max_value" value="${selectedElement.max_value ?? 100}"></div></div><div class="alert alert-info py-2 mt-2"><small><i class="fas fa-info-circle"></i> تُحوَّل القيمة إلى درجة من 100 حسب هذا النطاق في الحفظ والمعاينة والاستيراد.</small></div>`;
             } else if (selectedElement.sectionType === 'numeric') {
-                propertiesHTML += `<hr><h6><i class="fas fa-hashtag text-info"></i> إعدادات النطاق الرقمي</h6><div class="row g-2"><div class="col"><label class="form-label form-label-sm">القيمة الدنيا</label><input type="number" class="form-control form-control-sm" data-prop="min_value" value="${selectedElement.min_value ?? 0}"></div><div class="col"><label class="form-label form-label-sm">القيمة القصوى</label><input type="number" class="form-control form-control-sm" data-prop="max_value" value="${selectedElement.max_value ?? 5}"></div></div>`;
+                // DIR-TEMPLATE-BUILDER-COMPREHENSIVE-FIX-V1.0: numeric range default max = 100
+                propertiesHTML += `<hr><h6><i class="fas fa-hashtag text-info"></i> إعدادات النطاق الرقمي</h6><div class="row g-2"><div class="col"><label class="form-label form-label-sm">القيمة الدنيا</label><input type="number" class="form-control form-control-sm" data-prop="min_value" value="${selectedElement.min_value ?? 0}"></div><div class="col"><label class="form-label form-label-sm">القيمة القصوى</label><input type="number" class="form-control form-control-sm" data-prop="max_value" value="${selectedElement.max_value ?? 100}"></div></div>`;
             } else if (selectedElement.sectionType === 'formula') {
                 let refsList = '';
                 formStructure.criteria.forEach((crit, ci) => {
@@ -382,9 +413,9 @@ function handleManualWeightChange(id, newWeight, isCriterion) {
         if (!elements.hiddenFieldsContainer) return;
         let html = '';
         formStructure.criteria.forEach((criterion, cIndex) => {
-            html += `<input type="hidden" name="criteria[${cIndex}][name]" value="${encodeURIComponent(criterion.name)}"><input type="hidden" name="criteria[${cIndex}][description]" value="${encodeURIComponent(criterion.description)}"><input type="hidden" name="criteria[${cIndex}][weight]" value="${criterion.weight}">`;
+            html += `<input type="hidden" name="criteria[${cIndex}][name]" value="${encodeURIComponent(criterion.name)}"><input type="hidden" name="criteria[${cIndex}][description]" value="${encodeURIComponent(criterion.description)}"><input type="hidden" name="criteria[${cIndex}][weight]" value="${roundWeight2(criterion.weight)}">`;
             (criterion.sections || []).forEach((section, sIndex) => {
-                html += `<input type="hidden" name="criteria[${cIndex}][sections][${sIndex}][name]" value="${encodeURIComponent(section.name)}"><input type="hidden" name="criteria[${cIndex}][sections][${sIndex}][description]" value="${encodeURIComponent(section.description)}"><input type="hidden" name="criteria[${cIndex}][sections][${sIndex}][type]" value="${section.sectionType}"><input type="hidden" name="criteria[${cIndex}][sections][${sIndex}][weight]" value="${section.weight}"><input type="hidden" name="criteria[${cIndex}][sections][${sIndex}][min_value]" value="${section.min_value ?? ''}"><input type="hidden" name="criteria[${cIndex}][sections][${sIndex}][max_value]" value="${section.max_value ?? ''}">`;
+                html += `<input type="hidden" name="criteria[${cIndex}][sections][${sIndex}][name]" value="${encodeURIComponent(section.name)}"><input type="hidden" name="criteria[${cIndex}][sections][${sIndex}][description]" value="${encodeURIComponent(section.description)}"><input type="hidden" name="criteria[${cIndex}][sections][${sIndex}][type]" value="${section.sectionType}"><input type="hidden" name="criteria[${cIndex}][sections][${sIndex}][weight]" value="${roundWeight2(section.weight)}"><input type="hidden" name="criteria[${cIndex}][sections][${sIndex}][min_value]" value="${section.min_value ?? ''}"><input type="hidden" name="criteria[${cIndex}][sections][${sIndex}][max_value]" value="${section.max_value ?? ''}">`;
                 const optionsJson = JSON.stringify(section.options || []);
                 html += `<input type="hidden" name="criteria[${cIndex}][sections][${sIndex}][options]" value='${encodeURIComponent(optionsJson)}'>`;
                 html += `<input type="hidden" name="criteria[${cIndex}][sections][${sIndex}][allow_notes]" value="${section.allowNotes ? 1 : 0}"><input type="hidden" name="criteria[${cIndex}][sections][${sIndex}][notes_required]" value="${section.notesRequired ? 1 : 0}"><input type="hidden" name="criteria[${cIndex}][sections][${sIndex}][notes_placeholder]" value="${encodeURIComponent(section.notesPlaceholder)}"><input type="hidden" name="criteria[${cIndex}][sections][${sIndex}][formula]" value="${encodeURIComponent(section.formula || '')}"><input type="hidden" name="criteria[${cIndex}][sections][${sIndex}][formula_display]" value="${encodeURIComponent(section.formulaDisplay || '')}"><input type="hidden" name="criteria[${cIndex}][sections][${sIndex}][readonly]" value="${section.readonly ? 1 : 0}"><input type="hidden" name="criteria[${cIndex}][sections][${sIndex}][auto_source]" value="${section.autoSource || ''}">`;
@@ -528,7 +559,7 @@ function handleManualWeightChange(id, newWeight, isCriterion) {
             builderForm.addEventListener('submit', function(e) {
                 updateHiddenFields();
                 // CD-023: التحقق يعتمد على evaluation_mode
-                const evalMode = (document.getElementById('evaluation_mode') || {}).value || 'numeric';
+                const evalMode = (document.getElementById('evaluation_mode') || {}).value || 'general';
                 const nonWeightedTypes = ['helper', 'textarea', 'text', 'overall_grade'];
                 const isNonWeighted = (s) => nonWeightedTypes.indexOf(s.sectionType) !== -1;
 
@@ -536,6 +567,22 @@ function handleManualWeightChange(id, newWeight, isCriterion) {
                 let overallGradeCount = 0;
                 formStructure.criteria.forEach(c => (c.sections || []).forEach(s => { if (s.sectionType === 'overall_grade') overallGradeCount++; }));
                 if (overallGradeCount > 1) { e.preventDefault(); alert('لا يُسمح بإضافة "التقدير العام" إلا مرة واحدة في القالب.'); return; }
+
+                // CD-043 v41: نطاق صالح للأنواع الرقمية/المئوية قبل الحفظ (يمنع التقصّ الغامض)
+                for (const criterion of formStructure.criteria) {
+                    for (const s of (criterion.sections || [])) {
+                        if (!['numeric', 'percentage', 'helper'].includes(s.sectionType)) continue;
+                        const loRaw = s.min_value, hiRaw = s.max_value;
+                        const lo = (loRaw === null || loRaw === undefined || loRaw === '') ? 0 : parseFloat(loRaw);
+                        const hi = (hiRaw === null || hiRaw === undefined || hiRaw === '')
+                            ? (s.sectionType === 'helper' ? 999999 : 100) : parseFloat(hiRaw);
+                        if (isNaN(lo) || isNaN(hi) || hi <= lo) {
+                            e.preventDefault();
+                            alert(`خطأ في القسم "${s.name || 'بدون اسم'}" بمعيار "${criterion.name}": القيمة القصوى يجب أن تكون أكبر من القيمة الدنيا.`);
+                            return;
+                        }
+                    }
+                }
 
                 // القالب الوصفي: لا شرط 100%، ولا شرط "التقدير العام"
                 // CD-040.3.1: التقدير العام أصبح «ناتج نظام» تلقائي — لا يُشترط وجوده كقسم
@@ -551,14 +598,15 @@ function handleManualWeightChange(id, newWeight, isCriterion) {
                     if (weightedSections.length > 0) {
                         totalCriteriaWeight += parseFloat(criterion.weight || 0);
                         const sectionsWeightSum = weightedSections.reduce((sum, s) => sum + parseFloat(s.weight || 0), 0);
-                        if (Math.abs(sectionsWeightSum - 100) > 0.01) {
+                        // DIR-UAT-FIXES-PHASE2/1.1: مقارنة بالسنوات الصحيحة (بلا هامش فاصل عائم).
+                        if (Math.round(sectionsWeightSum * 100) !== 10000) {
                             e.preventDefault();
                             alert(`خطأ في معيار "${criterion.name}": يجب أن يكون مجموع أوزان الأقسام (المرجَّحة) 100%. المجموع الحالي هو: ${sectionsWeightSum.toFixed(2)}%`);
                             return;
                         }
                     }
                 }
-                if (formStructure.criteria.length > 0 && Math.abs(totalCriteriaWeight - 100) > 0.01) {
+                if (formStructure.criteria.length > 0 && Math.round(totalCriteriaWeight * 100) !== 10000) {
                     e.preventDefault();
                     alert('لا يمكن حفظ الاستمارة. يجب أن يكون إجمالي وزن المعايير (المرجَّحة) 100%. المجموع الحالي هو: ' + totalCriteriaWeight.toFixed(2) + '%');
                     return;
@@ -574,7 +622,7 @@ function handleManualWeightChange(id, newWeight, isCriterion) {
             const cleanStructure = { criteria: [] };
             if (initialFormStructure.criteria && Array.isArray(initialFormStructure.criteria)) {
                 cleanStructure.criteria = initialFormStructure.criteria.map(serverCriterion => {
-                    const cleanCriterion = { id: `c_${serverCriterion.id}`, type: 'criterion', name: serverCriterion.criterion_name, description: serverCriterion.criterion_description || '', weight: parseFloat(serverCriterion.criterion_weight), sections: [] };
+                    const cleanCriterion = { id: `c_${serverCriterion.id}`, type: 'criterion', name: serverCriterion.criterion_name, description: serverCriterion.criterion_description || '', weight: roundWeight2(serverCriterion.criterion_weight), sections: [] };
                     if (serverCriterion.sections && Array.isArray(serverCriterion.sections)) {
                         cleanCriterion.sections = serverCriterion.sections.map(serverSection => {
                             let rawOpts = [];
@@ -584,7 +632,7 @@ function handleManualWeightChange(id, newWeight, isCriterion) {
                             let parsedFormula = {};
                             try { parsedFormula = JSON.parse(serverSection.formula_config || '{}') || {}; } catch (e) { parsedFormula = {}; }
                             const optsObj = (rawOpts && !Array.isArray(rawOpts)) ? rawOpts : {};
-                            return { id: `s_${serverSection.id}`, type: 'section', sectionType: serverSection.evaluation_type, name: serverSection.section_name, description: serverSection.section_description || '', weight: parseFloat(serverSection.section_weight), allowNotes: !!parseInt(serverSection.allow_notes), notesRequired: !!parseInt(serverSection.notes_required), notesPlaceholder: serverSection.notes_placeholder || 'اكتب ملاحظاتك هنا...', options: parsedOptions, min_value: serverSection.min_value, max_value: serverSection.max_value, formula: parsedFormula.formula || '', formulaDisplay: parsedFormula.display || '', readonly: !!parsedFormula.readonly, autoSource: parsedFormula.auto_source || null, isHelper: serverSection.evaluation_type === 'helper', maxChars: (serverSection.max_chars != null ? parseInt(serverSection.max_chars) : (optsObj.max_chars != null ? parseInt(optsObj.max_chars) : (serverSection.evaluation_type === 'textarea' ? 1000 : null))), required: serverSection.evaluation_type === 'textarea' ? !!parseInt(serverSection.required != null ? serverSection.required : (optsObj.required != null ? (optsObj.required ? 1 : 0) : 0)) : null, scaleName: serverSection.scale_name || optsObj.scale_name || (serverSection.evaluation_type === 'overall_grade' ? (gradingScaleNames[0] || 'السلم الخماسي') : null) };
+                            return { id: `s_${serverSection.id}`, type: 'section', sectionType: serverSection.evaluation_type, name: serverSection.section_name, description: serverSection.section_description || '', weight: roundWeight2(serverSection.section_weight), allowNotes: !!parseInt(serverSection.allow_notes), notesRequired: !!parseInt(serverSection.notes_required), notesPlaceholder: serverSection.notes_placeholder || 'اكتب ملاحظاتك هنا...', options: parsedOptions, min_value: serverSection.min_value, max_value: serverSection.max_value, formula: parsedFormula.formula || '', formulaDisplay: parsedFormula.display || '', readonly: !!parsedFormula.readonly, autoSource: parsedFormula.auto_source || null, isHelper: serverSection.evaluation_type === 'helper', maxChars: (serverSection.max_chars != null ? parseInt(serverSection.max_chars) : (optsObj.max_chars != null ? parseInt(optsObj.max_chars) : (serverSection.evaluation_type === 'textarea' ? 1000 : null))), required: serverSection.evaluation_type === 'textarea' ? !!parseInt(serverSection.required != null ? serverSection.required : (optsObj.required != null ? (optsObj.required ? 1 : 0) : 0)) : null, scaleName: serverSection.scale_name || optsObj.scale_name || (serverSection.evaluation_type === 'overall_grade' ? (gradingScaleNames[0] || 'السلم الخماسي') : null) };
                         });
                     }
                     return cleanCriterion;

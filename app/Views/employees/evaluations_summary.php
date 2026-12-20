@@ -204,11 +204,11 @@ if (!empty($evaluationsByYear)) {
         </div>
         <?php endif; ?>
     </div>
-
-    <!-- CD-040.5: توزيع الأنواع (من $typeBreakdown) -->
+    <!-- تفصيل أنواع التقييمات -->
     <?php if (!empty($typeBreakdown)): ?>
     <?php
       $typeMeta = [
+        'employee' => ['فردي', 'fas fa-user', '#0d9488', 'eval-type-individual'],
         'annual' => ['سنوي', 'fas fa-calendar', '#10b981', 'eval-type-annual'],
         'periodic' => ['دوري', 'fas fa-repeat', '#eab308', 'eval-type-periodic'],
         'course' => ['دورة', 'fas fa-graduation-cap', '#3b82f6', 'eval-type-course'],
@@ -218,17 +218,18 @@ if (!empty($evaluationsByYear)) {
     ?>
     <div class="kpi-strip" style="margin-top:0;">
       <?php foreach ($typeBreakdown as $tb):
-        $tm = $typeMeta[$tb->eval_type] ?? $typeMeta['annual'];
+        $tm = $typeMeta[$tb->eval_type] ?? ['أخرى', 'fas fa-layer-group', '#64748b', 'eval-type-annual'];
       ?>
       <div class="kpi-card">
         <div class="kpi-icon-wrap" style="background:<?php echo $tm[2]; ?>1a;color:<?php echo $tm[2]; ?>;"><i class="<?php echo $tm[1]; ?>"></i></div>
         <div class="kpi-val" style="color:<?php echo $tm[2]; ?>;"><?php echo (int)$tb->cnt; ?></div>
-        <div class="kpi-lbl">تقييمات <?php echo $tm[0]; ?></div>
+        <div class="kpi-lbl">تقييمات <?php echo htmlspecialchars($tm[0]); ?></div>
         <div class="kpi-sub">متوسط <?php echo $tb->avg_score !== null ? $tb->avg_score . '%' : '—'; ?></div>
       </div>
       <?php endforeach; ?>
     </div>
     <?php endif; ?>
+
 
     <!-- Year Cards -->
     <div class="year-grid">
@@ -247,7 +248,7 @@ if (!empty($evaluationsByYear)) {
             <div class="year-card-body">
                 <div class="year-card-top">
                     <div class="score-ring" style="--score:<?php echo $scoreClamped; ?>">
-                        <span><?php echo rtrim(rtrim(number_format($scoreClamped,1),'0'),'.'); ?>%</span>
+                        <span><?php echo rtrim(rtrim(number_format($scoreClamped,2),'0'),'.'); ?>%</span>
                     </div>
 
                     <?php if ($summary->evaluations_count > 1): ?>

@@ -1,4 +1,5 @@
 <?php
+use App\Core\Auth;
 // المسار: app/Views/evaluations/create.php (CD-040.1 — Unified + full mockup parity)
 // صفحة واحدة موحّدة بتصميم CD-038 — مطابقة للنموذج التفاعلي في:
 // التصميم، البحث، الفلاتر المتتالية، الإضافة السريعة، منقّي البرنامج، المعاينة، الحفظ
@@ -14,6 +15,15 @@ $cd040_evaluatorTitle = $evaluatorTitle ?? '';
 $cd040_evaluation = $evaluation ?? null;
 $cd040_saved_answers = $savedAnswers ?? [];
 $cd040_grading_scales = $gradingScales ?? [];
+
+// CD-043-PHASE2: اسم القالب المحدد في وضع التعديل (لعرضه داخل المكوّن فور التحميل).
+$cd040_selected_template_name = '';
+foreach ($cd040_templates as $cd040_tpl) {
+    if ($cd040_evaluation && (int)$cd040_evaluation->template_id === (int)$cd040_tpl->id) {
+        $cd040_selected_template_name = $cd040_tpl->template_name;
+        break;
+    }
+}
 
 $cd040_answers_json = [];
 if (!empty($cd040_saved_answers)) {
@@ -123,7 +133,13 @@ if (!empty($cd040_grading_scales)) {
         </select>
       </div>
       <div class="cd040-qa-field"><label>القسم</label><select id="qaEmpDept" disabled><option value="">— اختر —</option></select></div>
-      <div class="cd040-qa-field"><label>المنصب</label><input type="text" id="qaEmpPos" placeholder="مثال: محلل نظم"></div>
+      <div class="cd040-qa-field">
+        <label>المنصب</label>
+        <select id="qaEmpPos" disabled><option value="">— بدون منصب —</option></select>
+        <?php if (Auth::userHasPermission('positions.manage')): ?>
+          <a class="cd040-qa-pos-manage" href="<?= APP_URL ?>/employees/positions" target="_blank" rel="noopener noreferrer">إدارة المناصب ↗</a>
+        <?php endif; ?>
+      </div>
     </div>
   </div>
   <div class="cd040-qa-btns">
@@ -149,7 +165,13 @@ if (!empty($cd040_grading_scales)) {
         </select>
       </div>
       <div class="cd040-qa-field"><label>القسم</label><select id="qaEvalDept" disabled><option value="">— اختر —</option></select></div>
-      <div class="cd040-qa-field"><label>المنصب</label><input type="text" id="qaEvalPos" placeholder="مثال: مدير"></div>
+      <div class="cd040-qa-field">
+        <label>المنصب</label>
+        <select id="qaEvalPos" disabled><option value="">— بدون منصب —</option></select>
+        <?php if (Auth::userHasPermission('positions.manage')): ?>
+          <a class="cd040-qa-pos-manage" href="<?= APP_URL ?>/employees/positions" target="_blank" rel="noopener noreferrer">إدارة المناصب ↗</a>
+        <?php endif; ?>
+      </div>
     </div>
   </div>
   <div class="cd040-qa-btns">
@@ -162,9 +184,10 @@ if (!empty($cd040_grading_scales)) {
 <div class="cd040-card">
   <div class="cd040-ttl">📋 إعدادات التقييم</div>
   <div class="cd040-cfg-grid">
-    <div class="cd040-cfg-field">
+    <div class="cd040-cfg-field ts-field">
       <label>قالب التقييم <span class="cd040-req">*</span></label>
-      <select id="templateSelect" name="template_id_select" <?= $cd040_mode === 'edit' ? 'disabled' : '' ?> onchange="cd040_onTemplate(this.value)">
+      <!-- CD-043-PHASE2: القائمة القديمة تبقى مخفية كحامل بيانات (Adapter) لدوال cd040_* دون تعديلها. -->
+      <select id="templateSelect" name="template_id_select" style="display:none" <?= $cd040_mode === 'edit' ? 'disabled' : '' ?> onchange="cd040_onTemplate(this.value)">
         <option value="">— اختر القالب —</option>
         <?php foreach ($cd040_templates as $tpl): ?>
           <option value="<?= (int)$tpl->id ?>" data-mode="<?= htmlspecialchars($tpl->evaluation_mode ?? '') ?>" data-target="<?= htmlspecialchars($tpl->target_type ?? '') ?>" <?= ($cd040_evaluation->template_id ?? 0) == $tpl->id ? 'selected' : '' ?>>
@@ -172,6 +195,82 @@ if (!empty($cd040_grading_scales)) {
           </option>
         <?php endforeach; ?>
       </select>
+      <div id="template-picker-container" class="ts-picker" data-ready="<?= $cd040_mode === 'edit' ? '1' : '0' ?>">
+        <button type="button" id="template-picker-trigger" class="ts-trigger" <?= $cd040_mode === 'edit' ? 'disabled' : '' ?> aria-haspopup="listbox" aria-expanded="false">
+          <span id="template-picker-value"><?= $cd040_selected_template_name ? htmlspecialchars($cd040_selected_template_name) : '-- اختر قالب التقييم --' ?></span>
+          <i class="fas fa-chevron-down"></i>
+        </button>
+        <div id="template-picker-panel" class="ts-panel" hidden>
+          <div class="ts-search-wrap">
+            <i class="fas fa-search"></i>
+            <input type="text" id="template-picker-search" class="ts-search" placeholder="ابحث باسم القالب..." autocomplete="off" aria-label="ابحث باسم القالب">
+          </div>
+          <div class="ts-sort" role="group" aria-label="ترتيب القوالب">
+            <button type="button" class="ts-sort-btn is-active" data-sort="alpha">أبجدي</button>
+            <button type="button" class="ts-sort-btn" data-sort="newest">الأحدث</button>
+            <button type="button" class="ts-sort-btn" data-sort="popular">الأكثر استخداماً</button>
+          </div>
+          <div id="template-picker-list" class="ts-list" role="listbox" aria-label="قوالب التقييم"></div>
+          <div id="template-picker-empty" class="ts-empty" hidden>لا توجد قوالب مطابقة.</div>
+        </div>
+        <div id="template-picker-error" class="ts-error" hidden>يرجى اختيار قالب التقييم.</div>
+      </div>
+
+      <!-- CD-043-PHASE2: أصول المكوّن محمّلة محلياً في هذه الشاشة فقط (كما في المرحلة 1). -->
+      <link rel="stylesheet" href="<?= APP_URL ?>/public/css/template-picker.css?v=1.1">
+      <script type="application/json" id="template-picker-data"><?= json_encode($templatePickerData ?? [], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?></script>
+      <script src="<?= APP_URL ?>/public/js/template-picker.js?v=1.1"></script>
+      <script>
+      (function(){
+        var dataNode=document.getElementById('template-picker-data');
+        var pickerData=[];
+        try{ pickerData=JSON.parse(dataNode&&dataNode.textContent?dataNode.textContent:'[]'); }catch(error){ pickerData=[]; }
+
+        function findTemplate(id){
+          for(var i=0;i<pickerData.length;i++){ if(String(pickerData[i].id)===String(id)) return pickerData[i]; }
+          return null;
+        }
+
+        // الجسر بين المكوّن والمنطق القديم: المكوّن يكتب في #template_id_hidden ويطلق change،
+        // ونحن نملأ <select> المخفي بالخيارات المطلوبة ثم نستدعي cd040_onTemplate كما هو.
+        var hidden=document.getElementById('template_id_hidden');
+        if(hidden){
+          hidden.addEventListener('change',function(){
+            var id=String(this.value||'');
+            var sel=document.getElementById('templateSelect');
+            if(!sel) return;
+            if(!id){
+              sel.innerHTML='<option value="">— اختر القالب —</option>';
+              if(typeof cd040_onTemplate==='function') cd040_onTemplate('');
+              return;
+            }
+            var tpl=findTemplate(id);
+            if(!tpl) return;
+            sel.innerHTML='';
+            var opt=document.createElement('option');
+            opt.value=String(tpl.id);
+            opt.setAttribute('data-mode',(tpl.evaluation_mode==='numeric'||tpl.evaluation_mode==='mixed')?'general':(tpl.evaluation_mode||'general'));
+            opt.setAttribute('data-target',tpl.target_type||'');
+            opt.textContent=tpl.template_name;
+            sel.appendChild(opt);
+            if(typeof cd040_onTemplate==='function') cd040_onTemplate(String(tpl.id));
+          });
+        }
+
+        function boot(){
+          var root=document.getElementById('template-picker-container');
+          if(!root||!window.TemplatePicker) return;
+          window.TemplatePicker.init({
+            root:root,
+            hiddenInput:hidden,
+            data:pickerData,
+            requirePosition:false,
+            locked:<?= $cd040_mode === 'edit' ? 'true' : 'false' ?>
+          });
+        }
+        if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',boot); else boot();
+      })();
+      </script>
     </div>
     <div class="cd040-cfg-field">
       <label>تاريخ التقييم <span class="cd040-req">*</span></label>
@@ -265,7 +364,7 @@ if (!empty($cd040_grading_scales)) {
     <div class="cd040-ev-grid">
       <div class="cd040-ev-field"><label>اسم المُقيِّم</label><input type="text" name="evaluator_name" id="evalNameInput" value="<?= htmlspecialchars($cd040_evaluatorName ?? ($cd040_evaluation->evaluator_name ?? '')) ?>" placeholder="الاسم الكامل"></div>
       <div class="cd040-ev-field"><label>صفة المُقيِّم</label><input type="text" name="evaluator_title" id="evalTitleInput" value="<?= htmlspecialchars($cd040_evaluatorTitle ?? ($cd040_evaluation->evaluator_title ?? '')) ?>" placeholder="مدير مباشر / مشرف"></div>
-      <div class="cd040-ev-field full"><label>ملاحظات عامة</label><textarea name="evaluator_notes" rows="2" placeholder="ملاحظات شاملة..."></textarea></div>
+      <div class="cd040-ev-field full"><label>ملاحظة ورأي المقيم</label><textarea name="evaluator_notes" id="evaluatorNotes" rows="3" maxlength="4000" placeholder="اكتب ملاحظتك العامة ورأيك في هذا التقييم..."><?= htmlspecialchars($cd040_evaluation->notes ?? '', ENT_QUOTES) ?></textarea></div>
     </div>
   </div>
 </div>
@@ -461,6 +560,8 @@ if (!empty($cd040_grading_scales)) {
 .cd040-qa-field label{display:block;font-size:11px;color:#0c2823;font-weight:600;margin-bottom:3px}
 .cd040-qa-field input,.cd040-qa-field select{width:100%;padding:8px 10px;border:1px solid #e0e8e4;border-radius:6px;font-family:'Cairo';font-size:12px;background:#fff}
 .cd040-qa-field input:focus,.cd040-qa-field select:focus{border-color:#c8943f;outline:none}
+.cd040-qa-pos-manage{display:inline-block;margin-top:4px;font-size:10px;font-weight:700;color:#0c2823;text-decoration:none}
+.cd040-qa-pos-manage:hover{color:#c8943f;text-decoration:underline}
 .cd040-qa-btns{padding:8px 16px;background:#f5f8f6;display:flex;gap:8px;justify-content:flex-end;border-top:1px solid #e0e8e4}
 .cd040-qa-btns .cd040-btn{padding:8px 18px;font-size:12px}
 /* modal */
@@ -483,12 +584,18 @@ if (!empty($cd040_grading_scales)) {
 .cd040-toast{position:fixed;top:20px;left:50%;transform:translateX(-50%);padding:12px 22px;border-radius:10px;font-weight:700;font-size:13px;box-shadow:0 4px 20px rgba(0,0,0,.2);z-index:9999;opacity:0;transition:opacity .3s;pointer-events:none}
 .cd040-toast.show{opacity:1}
 @media(max-width:768px){.cd040-tb-grid,.cd040-cfg-grid,.cd040-pi-grid,.cd040-ev-grid,.cd040-qa-grid,.cd040-prog-filters{grid-template-columns:1fr}.cd040-perc{flex-wrap:wrap}.cd040-perc .ptr{flex-basis:100%}.cd040-grade select,.cd040-overall-inline select{max-width:100%}.cd040-OH-pills{grid-template-columns:repeat(2,1fr)}.cd040-OH-top{flex-wrap:wrap}.cd040-OH-badge{white-space:normal}}
+/* CD-043 v41: تلميح خفيف عند تقصّ القيمة إلى حد النطاق */
+.cd-range-hint{position:absolute;left:4px;top:100%;transform:translateY(3px);background:#fff8e1;color:#8a6100;border:1px solid #f0d68a;border-radius:5px;padding:2px 8px;font-size:11px;font-weight:700;white-space:nowrap;z-index:20;opacity:0;pointer-events:none;transition:opacity .25s;box-shadow:0 2px 8px rgba(0,0,0,.12)}
+.cd-range-hint.show{opacity:1}
+.cd-clamped{outline:2px solid #c8943f!important;outline-offset:1px}
 </style>
 
 <script>
 const CD040_APP_URL = "<?= APP_URL ?>";
 const CD040_MODE = "<?= $cd040_mode ?>";
 const CD040_SAVED_ANSWERS = <?= json_encode($cd040_answers_json) ?>;
+// CD-043 v40: سلم التقديرات من قاعدة البيانات — نفس مصدر Evaluation::updateScoreAndStatus()
+const CD040_GRADING_JSON = <?= json_encode($cd040_grading_json, JSON_UNESCAPED_UNICODE | JSON_NUMERIC_CHECK) ?>;
 const CD040_EVAL_TEMPLATE_ID = <?= (int)($cd040_evaluation->template_id ?? 0) ?>;
 let cd040_currentSchema = null;
 let cd040_allPrograms = [];
@@ -498,6 +605,15 @@ let cd040_lastEvalResults = [];
 function cd040_arabic_num(n){return String(n).replace(/[0-9]/g,function(d){return '٠١٢٣٤٥٦٧٨٩'[+d];});}
 function cd040_arabic(n){return cd040_arabic_num(n);}
 function cd040_grade_text(s){if(s>=90)return 'ممتاز';if(s>=80)return 'جيد جدًا';if(s>=70)return 'جيد';if(s>=60)return 'مقبول';return s>0?'ضعيف':'—';}
+// CD-043 v40: مصفوفة من grading_scales (نطاق min/max) بدل عتبات ثابتة — تطابق التسمية المحفوظة
+function cd040_grade_from_scale(s){
+  var score=parseFloat(s); if(isNaN(score)) return '—';
+  var rows=(typeof CD040_GRADING_JSON!=='undefined'&&CD040_GRADING_JSON)?CD040_GRADING_JSON:[];
+  function within(g){var mn=parseFloat(g.min_value),mx=parseFloat(g.max_value);return !isNaN(mn)&&!isNaN(mx)&&score>=mn&&score<=mx;}
+  var preferred=rows.filter(function(g){return String(g.scale_name||'')==='السلم الخماسي'&&within(g);});
+  var pool=preferred.length?preferred:rows.filter(within);
+  return pool.length?pool[0].grade_label:cd040_grade_text(score);
+}
 function cd040_esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
 
 const CD040_TYPE={percentage:{dot:'#1b6b32',label:'نسبة مئوية'},numeric:{dot:'#1565c0',label:'رقمي'},grade:{dot:'#c8943f',label:'تقدير'},textarea:{dot:'#7b1fa2',label:'نصي'},boolean:{dot:'#c62828',label:'نعم / لا'},overall_grade:{dot:'#c8943f',label:'تقدير عام'},formula:{dot:'#dc3545',label:'صيغة'},auto:{dot:'#0dcaf0',label:'تلقائي'},helper:{dot:'#6c757d',label:'مساعد'}};
@@ -520,6 +636,24 @@ function cd040_loadDepts(branchId, selectId){
 function cd040_onEmpBranch(v){cd040_loadDepts(v,'empDeptFilter');cd040_filterEmpResults();}
 function cd040_onEvalBranch(v){cd040_loadDepts(v,'evalDeptFilter');cd040_filterEvalResults();}
 function cd040_onQaBranch(v,deptId){cd040_loadDepts(v,deptId);}
+
+/* ===== positions — الخيارات من GET /api/positions فقط ===== */
+function cd040_loadPositions(selectId){
+  var sel=document.getElementById(selectId);
+  if(!sel)return;
+  sel.innerHTML='<option value="">... جارٍ تحميل المناصب</option>';
+  sel.disabled=true;
+  fetch(CD040_APP_URL+'/api/positions',{headers:{'X-Requested-With':'XMLHttpRequest'}})
+    .then(function(r){return r.json();})
+    .then(function(list){
+      var html='<option value="">— بدون منصب —</option>';
+      (list||[]).forEach(function(p){
+        html+='<option value="'+cd040_esc(p.id)+'">'+cd040_esc(p.title)+'</option>';
+      });
+      sel.innerHTML=html;sel.disabled=false;
+    })
+    .catch(function(){sel.innerHTML='<option value="">— تعذر تحميل المناصب —</option>';});
+}
 
 /* ===== employee search (with client-side branch/dept filter) ===== */
 let cd040_searchTimer;
@@ -624,47 +758,103 @@ document.addEventListener('click',function(e){
 function cd040_showQuickAdd(id){
   document.querySelectorAll('.cd040-results').forEach(function(b){b.classList.remove('show');});
   document.getElementById('empSearch').value='';document.getElementById('evalSearch').value='';
+  if(id==='quickAddEmp')cd040_loadPositions('qaEmpPos');
+  if(id==='quickAddEval')cd040_loadPositions('qaEvalPos');
   var el=document.getElementById(id); if(el)el.classList.add('show');
   el.scrollIntoView({behavior:'smooth',block:'center'});
 }
 function cd040_hideQuickAdd(id){var el=document.getElementById(id);if(el)el.classList.remove('show');}
 function cd040_saveQuickAddEmp(){cd040_doQuickAdd('quickAddEmp','qaEmpCode','qaEmpName','qaEmpBranch','qaEmpDept','qaEmpPos','emp');}
 function cd040_saveQuickAddEval(){cd040_doQuickAdd('quickAddEval','qaEvalCode','qaEvalName','qaEvalBranch','qaEvalDept','qaEvalPos','eval');}
+/* DIR-UAT-FIXES-PHASE2/2.3: رسالة inline ثابتة بجانب حقل الرقم الوظيفي + زر «استخدام الموظف الموجود». */
+function cd040_qaInlineError(anchor, msg, onUseExisting, popoverHtml){
+  if(!anchor) return;
+  var host=anchor.closest('.cd040-qa-field')||anchor.parentElement; if(!host) return;
+  var box=host.querySelector('.cd040-qa-inline-err');
+  if(!box){ box=document.createElement('div'); box.className='cd040-qa-inline-err'; host.appendChild(box); }
+  box.style.cssText='margin-top:6px;padding:6px 10px;background:#fef2f2;border:1px solid #fecaca;border-radius:6px;color:#991b1b;font-size:12px;font-weight:600;display:flex;align-items:center;gap:8px;flex-wrap:wrap;';
+  box.innerHTML='';
+  var span=document.createElement('span'); span.textContent=msg||''; box.appendChild(span);
+  if(popoverHtml){
+    var help=document.createElement('button'); help.type='button'; help.className='qa-help';
+    help.setAttribute('data-qa-popover',''); help.setAttribute('aria-expanded','false');
+    help.setAttribute('aria-label','شرح كامل'); help.textContent='?'; box.appendChild(help);
+    var tpl=document.createElement('template'); tpl.className='qa-popover-template'; tpl.innerHTML=popoverHtml;
+    box.appendChild(tpl);
+  }
+  if(typeof onUseExisting==='function'){
+    var btn=document.createElement('button'); btn.type='button'; btn.className='cd040-btn cd040-btn-l';
+    btn.style.cssText='padding:3px 8px;font-size:11px;'; btn.textContent='استخدام الموظف الموجود';
+    btn.onclick=onUseExisting; box.appendChild(btn);
+  }
+}
+function cd040_qaClearInline(anchor){
+  if(!anchor) return;
+  var host=anchor.closest('.cd040-qa-field')||anchor.parentElement;
+  var box=host&&host.querySelector('.cd040-qa-inline-err');
+  if(box){ box.innerHTML=''; box.style.display='none'; }
+}
+function cd040_applyQuickAdd(formId,emp,target,codeId,nameId,branchId,deptId,posId){
+  if(target==='emp'){
+    document.getElementById('employee_id').value=emp.id;
+    document.getElementById('empSelName').textContent=emp.full_name;
+    document.getElementById('empSelCode').textContent='('+(emp.emp_code||'')+')';
+    document.getElementById('empSelected').classList.add('show');
+  }else{
+    document.getElementById('evaluator_employee_id').value=emp.id;
+    document.getElementById('evalSearch').value=emp.full_name;
+    document.getElementById('evalSelName').textContent=emp.full_name;
+    document.getElementById('evalSelected').classList.add('show');
+    document.getElementById('evalNameInput').value=emp.full_name;
+  }
+  cd040_hideQuickAdd(formId);
+  var c=document.getElementById(codeId); if(c) c.value='';
+  var n=document.getElementById(nameId); if(n) n.value='';
+  var b=document.getElementById(branchId); if(b) b.value='';
+  var d=document.getElementById(deptId); if(d){ d.innerHTML='<option value="">— اختر —</option>'; d.disabled=true; }
+  var p=document.getElementById(posId); if(p) p.value='';
+  cd040_qaClearInline(c);
+}
 function cd040_doQuickAdd(formId,codeId,nameId,branchId,deptId,posId,target){
   var code=document.getElementById(codeId).value.trim();
   var name=document.getElementById(nameId).value.trim();
   var branch=document.getElementById(branchId).value;
   var dept=document.getElementById(deptId).value;
-  if(!code||!name||!branch){cd040_toast('⚠️ الرقم والاسم والفرد مطلوبة','#c62828');return;}
+  var codeEl=document.getElementById(codeId);
+  if(!code && !name){cd040_toast('⚠️ الرقم الوظيفي أو الاسم مطلوب','#c62828');return;}
+  if(!branch){cd040_toast('⚠️ الفرع مطلوب','#c62828');return;}
   var fd=new FormData();
+  var pos=document.getElementById(posId).value;
   fd.append('full_name',name);fd.append('emp_code',code);
   fd.append('branch_id',branch);fd.append('department_id',dept||0);
+  fd.append('position_id',pos);
   fd.append('_token',document.querySelector('input[name=_token],input[name=_csrf]')?.value||'');
+  cd040_qaClearInline(codeEl);
   fetch(CD040_APP_URL+'/api/employees/quick-add',{method:'POST',body:fd,headers:{'X-Requested-With':'XMLHttpRequest'}})
-    .then(function(r){return r.json();})
-    .then(function(res){
-      if(res.success&&res.employee){
-        cd040_hideQuickAdd(formId);
-        var emp=res.employee;
-        if(target==='emp'){
-          document.getElementById('employee_id').value=emp.id;
-          document.getElementById('empSelName').textContent=emp.full_name;
-          document.getElementById('empSelCode').textContent='('+(emp.emp_code||'')+')';
-          document.getElementById('empSelected').classList.add('show');
-        }else{
-          document.getElementById('evaluator_employee_id').value=emp.id;
-          document.getElementById('evalSearch').value=emp.full_name;
-          document.getElementById('evalSelName').textContent=emp.full_name;
-          document.getElementById('evalSelected').classList.add('show');
-          document.getElementById('evalNameInput').value=emp.full_name;
-        }
+    .then(function(r){ return r.json().catch(function(){return {};}).then(function(res){ return {ok:r.ok,status:r.status,res:res||{}}; }); })
+    .then(function(x){
+      var res=x.res||{};
+      if(x.ok && res.success && res.employee){
+        cd040_applyQuickAdd(formId,res.employee,target,codeId,nameId,branchId,deptId,posId);
         cd040_toast('✅ تمت الإضافة والاختيار','#1b6b32');
-        // reset form
-        document.getElementById(codeId).value='';document.getElementById(nameId).value='';
-        document.getElementById(branchId).value='';document.getElementById(deptId).innerHTML='<option value="">— اختر —</option>';
-        document.getElementById(deptId).disabled=true;document.getElementById(posId).value='';
-      }else{cd040_toast('❌ '+(res.error||'فشلت الإضافة'),'#c62828');}
-    }).catch(function(err){cd040_toast('❌ خطأ في الاتصال','#c62828');});
+        return;
+      }
+      var msg=res.error||res.message||(x.status===409?'الرقم الوظيفي موجود مسبقاً':'فشلت الإضافة');
+      var inlineMsg = msg.indexOf('⚠️') === 0 ? msg : ('⚠️ ' + msg);
+      var popoverHtml = '';
+      if(res.code === 'NAME_DUPLICATE' && res.existing && window.QaPopover){
+        popoverHtml = window.QaPopover.duplicateHtml({name: name, existing: res.existing});
+      }
+      if(res.existing && res.existing.id){
+        cd040_qaInlineError(codeEl,inlineMsg,function(){
+          cd040_applyQuickAdd(formId,res.existing,target,codeId,nameId,branchId,deptId,posId);
+          cd040_toast('✅ تم اختيار الموظف الموجود','#1b6b32');
+        }, popoverHtml);
+      } else {
+        cd040_qaInlineError(codeEl,inlineMsg,null,popoverHtml);
+      }
+      cd040_toast('❌ '+msg,'#c62828');
+    }).catch(function(err){ cd040_qaInlineError(codeEl,'⚠️ خطأ في الاتصال بالخادم'); cd040_toast('❌ خطأ في الاتصال','#c62828'); });
 }
 
 /* ===== template schema + criteria rendering ===== */
@@ -692,21 +882,28 @@ function cd040_onTemplate(id){
   document.getElementById('template_id_hidden').value=id;
   if(!id){document.getElementById('criteriaStack').innerHTML='<div class="cd040-placeholder">اختر قالبًا لعرض حقول التقييم…</div>';document.getElementById('manualGradeCard').style.display='none';return;}
   var sel=document.getElementById('templateSelect'); var opt=sel.options[sel.selectedIndex];
-  var mode=opt?opt.getAttribute('data-mode'):'numeric'; var target=opt?opt.getAttribute('data-target'):'employee';
+  var mode=opt?opt.getAttribute('data-mode'):'general'; if(mode==='numeric'||mode==='mixed') mode='general'; var target=opt?opt.getAttribute('data-target'):'employee';
   if(target==='employee_in_course'||target==='course'){cd040_loadPrograms('course');}
   else if(target==='employee_in_workshop'||target==='workshop'){cd040_loadPrograms('workshop');}
   else{document.getElementById('programCard').style.display='none';}
   var gradeCard=document.getElementById('manualGradeCard');
-  var showGrade=(mode==='descriptive'||mode==='mixed');
+  // DIR-TEMPLATE-BUILDER-COMPREHENSIVE-FIX-V1.0/2.1:
+  // mixed = numeric always; overall grade card is shown for descriptive only.
+  var showGrade=(mode==='descriptive');
   gradeCard.style.display=showGrade?'block':'none';
   if(showGrade){
     var desc=document.getElementById('overallGradeDesc');
+    var label=document.querySelector('label[for="finalGradeSelect"]');
+    if(label){ label.innerHTML='⭐ اختر تقديرك العام <span class="cd040-req">*</span>'; }
     if(desc){
       if(target==='employee_in_course'||target==='course'){ desc.textContent='قيّم استفادة الموظف من الدورة التدريبية — التقدير العام هو النتيجة النهائية التي تُحفظ في التقييم.'; }
       else if(target==='employee_in_workshop'||target==='workshop'){ desc.textContent='قيّم استفادة الموظف من الورشة — التقدير العام هو النتيجة النهائية التي تُحفظ في التقييم.'; }
       else { desc.textContent='اختر تقييمك النهائي لأداء الموظف — يُحفظ مباشرةً كدرجة نهائية في التقييم.'; }
     }
     cd040_onGradeChange(document.getElementById('finalGradeSelect'));
+  } else {
+    var gs=document.getElementById('finalGradeSelect');
+    if(gs){ gs.value=''; cd040_onGradeChange(gs); }
   }
   fetch(CD040_APP_URL+'/api/templates/'+id+'/schema').then(function(r){return r.json();}).then(function(sch){cd040_currentSchema=sch;cd040_renderCriteria(sch);}).catch(function(err){document.getElementById('criteriaStack').innerHTML='<div class="cd040-placeholder" style="color:#c62828">تعذّر تحميل بنية القالب</div>';});
 }
@@ -731,9 +928,9 @@ function cd040_renderSection(sec,cid){
   var name='results['+cid+']['+sid+']';
   var html='<div class="cd040-field" data-section-id="'+sid+'" data-criterion-id="'+cid+'" data-type="'+cd040_esc(type)+'"><div class="cd040-fh"><div><div class="cd040-fn">'+cd040_esc(sec.name)+'</div></div>'+cd040_badge(type)+'</div>';
   switch(type){
-    case 'percentage':html+='<div class="cd040-perc"><div class="piw"><input type="number" class="cd040-score" data-max="'+mv+'" name="'+name+'[score]" min="0" max="'+mv+'" step="1" placeholder="أدخل النسبة" oninput="cd040_updateBar(this);cd040_calc()"><span class="sign">٪</span></div><div class="ptr"><div class="pfill" style="width:0%"></div></div></div><div class="cd040-scale"><span>٠</span><span>'+cd040_arabic(Math.round(mv/2))+'</span><span>'+cd040_arabic(mv)+'</span></div>';break;
-    case 'numeric':html+='<div class="cd040-num"><input type="number" class="cd040-score" data-max="'+mv+'" name="'+name+'[score]" min="'+mn+'" max="'+mv+'" step="1" placeholder="أدخل الدرجة" oninput="cd040_calc()"><span class="nmax">من '+cd040_arabic(mv)+'</span></div>';break;
-    case 'grade':var opts=(sec.options||[]).map(function(o){var v=o.value!==undefined?o.value:o;var l=o.label!==undefined?o.label:o;return '<option value="'+cd040_esc(v)+'">'+cd040_esc(l)+'</option>';}).join('');html+='<div class="cd040-grade"><select name="'+name+'[score]"><option value="">— اختر التقدير —</option>'+opts+'</select></div>';break;
+    case 'percentage':html+='<div class="cd040-perc"><div class="piw"><input type="number" class="cd040-score" data-max="'+mv+'" data-min="'+mn+'" name="'+name+'[score]" min="'+mn+'" max="'+mv+'" step="1" placeholder="أدخل النسبة" oninput="cd040_clampInput(this);cd040_updateBar(this);cd040_calc()"><span class="sign">٪</span></div><div class="ptr"><div class="pfill" style="width:0%"></div></div></div><div class="cd040-scale"><span>'+cd040_arabic(mn)+'</span><span>'+cd040_arabic(Math.round((mn+mv)/2))+'</span><span>'+cd040_arabic(mv)+'</span></div>';break;
+    case 'numeric':html+='<div class="cd040-num"><input type="number" class="cd040-score" data-max="'+mv+'" data-min="'+mn+'" name="'+name+'[score]" min="'+mn+'" max="'+mv+'" step="1" placeholder="أدخل الدرجة" oninput="cd040_clampInput(this);cd040_calc()"><span class="nmax">من '+cd040_arabic(mn)+' إلى '+cd040_arabic(mv)+'</span></div>';break;
+    case 'grade':var opts=(sec.options||[]).map(function(o){var v=o.value!==undefined?o.value:o;var l=o.label!==undefined?o.label:o;return '<option value="'+cd040_esc(v)+'">'+cd040_esc(l)+'</option>';}).join('');html+='<div class="cd040-grade"><select name="'+name+'[score]" onchange="cd040_calc()"><option value="">— اختر التقدير —</option>'+opts+'</select></div>';break;
     case 'boolean':html+='<div class="cd040-bool"><button type="button" class="cd040-bopt" data-val="1" onclick="cd040_bool(this)">✓ نعم</button><button type="button" class="cd040-bopt" data-val="0" onclick="cd040_bool(this)">✕ لا</button><input type="hidden" class="cd040-score" data-max="1" name="'+name+'[score]" value=""></div>';break;
     case 'textarea':var to=sec.options||{};var mc=to.max_chars||1000;html+='<div class="cd040-text"><textarea name="'+name+'[text]" rows="4" maxlength="'+mc+'" placeholder="اكتب... (حد أقصى '+cd040_arabic(mc)+' حرف)"></textarea></div>';break;
     case 'overall_grade':var scale=sec.scale_name||'السلم الخماسي';var grades=sec.grades||[];var opts=grades.map(function(g){return '<option value="'+cd040_esc(g.label)+'">'+cd040_esc(g.label)+' ('+g.value+')</option>';}).join('');html+='<div class="cd040-overall-inline"><div class="cd040-oh"><div class="cd040-og"><div class="cd040-oi">★</div><div><div class="cd040-ot">التقدير العام</div><div class="cd040-os">سلم: '+cd040_esc(scale)+'</div></div></div>'+cd040_badge('overall_grade')+'</div><select name="'+name+'[grade_label]"><option value="">— اختر التقدير —</option>'+opts+'</select></div>';break;
@@ -761,14 +958,81 @@ function cd040_prefillAnswers(){
 }
 
 /* ===== live score ===== */
-function cd040_calc(){
-  var sum=0,n=0;
-  document.querySelectorAll('.cd040-score').forEach(function(inp){var v=parseFloat(inp.value)||0;var max=parseFloat(inp.getAttribute('data-max'))||100;if(max>0&&inp.value!==''){sum+=(v/max)*100;n++;}});
-  var avg=n>0?Math.round(sum/n*10)/10:0;
-  var sv=document.getElementById('liveScore');if(sv)sv.textContent=cd040_arabic(avg.toFixed(1));
-  var gv=document.getElementById('liveGrade');if(gv)gv.textContent=cd040_grade_text(avg);
+/* CD-043 v40: معاينة مطابقة لـ EvaluationCalculator — أوزان المعايير/Aقسام + قيم grade + min/max */
+function cd040_section_score(sec){
+  var field=document.querySelector('.cd040-field[data-section-id="'+sec.id+'"]');
+  if(!field) return null;
+  var type=sec.type||'numeric';
+  if(type==='textarea'||type==='text'||type==='overall_grade') return null;
+  if(type==='grade'){
+    var sel=field.querySelector('.cd040-grade select');
+    if(!sel||sel.value==='') return null;
+    var raw=sel.value, val=null, opts=sec.options||[];
+    for(var i=0;i<opts.length;i++){
+      var o=opts[i];
+      var ov=(o&&typeof o==='object')?(o.value!==undefined?o.value:o['value']):o;
+      if(String(ov)===String(raw)){ val=parseFloat(ov); break; }
+    }
+    return (val===null||isNaN(val))?null:val;
+  }
+  var inp=field.querySelector('.cd040-score');
+  if(!inp||inp.value==='') return null;
+  var v=parseFloat(inp.value); if(isNaN(v)) return null;
+  if(type==='boolean') return v===1?100:0;
+  // النسبة المئوية والنumeric كلاهما يُحوَّل من نطاقه إلى 0..100 (الافتراض 0..100 عند NULL)
+  var mn=sec.min_value, mx=sec.max_value;
+  mn=(mn===null||mn===undefined||mn==='')?0:parseFloat(mn);
+  mx=(mx===null||mx===undefined||mx==='')?100:parseFloat(mx);
+  if(isNaN(mn)) mn=0; if(isNaN(mx)) mx=100;
+  if(mx>mn) return ((v-mn)/(mx-mn))*100;
+  return v;
 }
-function cd040_updateBar(input){var max=parseFloat(input.getAttribute('data-max'))||100;var v=Math.min(max,Math.max(0,parseFloat(input.value)||0));var ctrl=input.closest('.cd040-perc');var fill=ctrl?ctrl.querySelector('.pfill'):null;if(fill)fill.style.width=((v/max)*100)+'%';}
+function cd040_calc(){
+  var total=0, any=false, sch=cd040_currentSchema;
+  ((sch&&sch.criteria)||[]).forEach(function(c){
+    var cw=parseFloat(c.weight)||0, cSum=0;
+    (c.sections||[]).forEach(function(sec){
+      var n=cd040_section_score(sec);
+      if(n===null) return;
+      any=true;
+      cSum += n*((parseFloat(sec.weight)||0)/100);
+    });
+    total += cSum*(cw/100);
+  });
+  // DIR-UAT-FIXES-PHASE2/2.1: توحيد العرض إلى منزلتين عشريتين (99.75 لا 99.8).
+  var score=any?Math.round(total*100)/100:0;
+  var sv=document.getElementById('liveScore');if(sv)sv.textContent=cd040_arabic(score.toFixed(2));
+  var gv=document.getElementById('liveGrade');if(gv)gv.textContent=cd040_grade_from_scale(score);
+}
+/* CD-043 v41: تقصّ فوري إلى [min,max] مع إعادة الكتابة داخل الحقل + تلميح خفيف */
+function cd040_rangeHint(input,lo,hi,value){
+  var host=input.closest('.cd040-field')||input.parentElement; if(!host) return;
+  host.style.position='relative';
+  var hint=host.querySelector('.cd-range-hint');
+  if(!hint){ hint=document.createElement('span'); hint.className='cd-range-hint'; host.appendChild(hint); }
+  var edge=parseFloat(value)<=parseFloat(lo)?lo:hi;
+  hint.textContent='ⓘ تم ضبط القيمة إلى الحد '+(parseFloat(value)<=parseFloat(lo)?'الأدنى ':'الأقصى ')+cd040_arabic(edge);
+  hint.classList.add('show'); input.classList.add('cd-clamped');
+  clearTimeout(input._cdRangeTimer);
+  input._cdRangeTimer=setTimeout(function(){hint.classList.remove('show');input.classList.remove('cd-clamped');},2200);
+}
+function cd040_clampInput(input){
+  if(input.value==='') return;
+  var lo=parseFloat(input.getAttribute('data-min')), hi=parseFloat(input.getAttribute('data-max'));
+  if(isNaN(lo)) lo=0; if(isNaN(hi)) hi=100;
+  var v=parseFloat(input.value); if(isNaN(v)) return;
+  if(!(hi>lo)) return; // نطاق قديم غير صالح — سلوك v40 محفوظ
+  var c=Math.max(lo,Math.min(hi,v));
+  if(c!==v){ input.value=String(c); cd040_rangeHint(input,lo,hi,c); }
+}
+function cd040_updateBar(input){
+  var max=parseFloat(input.getAttribute('data-max'))||100;
+  var min=parseFloat(input.getAttribute('data-min'))||0;
+  var v=Math.max(min,Math.min(max,parseFloat(input.value)||min));
+  var ctrl=input.closest('.cd040-perc');var fill=ctrl?ctrl.querySelector('.pfill'):null;
+  if(fill)fill.style.width=((max>min?((v-min)/(max-min))*100:0))+'%';
+  cd040_calc();
+}
 function cd040_bool(btn){var wrap=btn.parentElement;wrap.querySelectorAll('.cd040-bopt').forEach(function(s){s.classList.remove('sel-yes','sel-no');});var isYes=btn.getAttribute('data-val')==='1';btn.classList.add(isYes?'sel-yes':'sel-no');var hidden=wrap.querySelector('input[type=hidden]');if(hidden){hidden.value=isYes?'1':'0';cd040_calc();}}
 
 /* ===== program picker + filters ===== */
@@ -849,6 +1113,11 @@ function cd040_showPreview(){
   html+='<div class="cd040-pv-row"><span>القالب</span><span>'+cd040_esc(tplName)+'</span></div>';
   html+='<div class="cd040-pv-row"><span>البرنامج</span><span>'+cd040_esc(progName)+'</span></div>';
   html+='<div class="cd040-pv-row"><span>تاريخ التقييم</span><span>'+cd040_esc(evalDate)+'</span></div></div>';
+  var evalNoteEl=document.getElementById('evaluatorNotes');
+  var evalNote=evalNoteEl?evalNoteEl.value.trim():'';
+  if(evalNote){
+    html+='<div class="cd040-pv-section"><h4>ملاحظة ورأي المقيم</h4><div class="cd040-pv-row"><span>'+cd040_esc(evalNote)+'</span></div></div>';
+  }
   // التقدير العام (ناتج النظام) في المعاينة
   var gradeSel=document.getElementById('finalGradeSelect');
   var gradeCard=document.getElementById('manualGradeCard');
@@ -924,4 +1193,5 @@ document.addEventListener('DOMContentLoaded',function(){
   if(CD040_MODE==='edit'&&CD040_EVAL_TEMPLATE_ID>0){cd040_onTemplate(CD040_EVAL_TEMPLATE_ID);}
 });
 </script>
+<script src="<?= APP_URL ?>/public/js/qa-popover.js"></script>
 <?php require_once APP_ROOT . '/app/Views/layouts/footer.php'; ?>

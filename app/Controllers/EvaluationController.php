@@ -11,6 +11,7 @@ use App\Core\Database; // CD-037: Database::getInstance() في saveEvaluationCon
 use App\Models\Evaluation; // سنقوم بإنشاء هذا المودل
 use App\Models\Employee;   // نحتاجه لجلب بيانات الموظف
 use App\Models\Template; // <-- ▼▼▼ هذا هو السطر الصحيح ▼▼▼
+use App\Services\EvaluatorResolver;
 
 class EvaluationController extends Controller {
 
@@ -27,15 +28,27 @@ class EvaluationController extends Controller {
         $employeeModel = new Employee();
 
         // جلب الفلاتر من الرابط (GET request)
+        // CD-043-EF: كل الفلاتر تُقرأ من GET وتبقى قابلة للمشاركة في الرابط.
         $filters = [
-            'search' => $_GET['search'] ?? '',
-            'branch_id' => $_GET['branch_id'] ?? null,
-            'department_id' => $_GET['department_id'] ?? null,
-            'template_id' => $_GET['template_id'] ?? null,
+            'search'        => trim((string)($_GET['search'] ?? '')),
+            'branch_id'     => isset($_GET['branch_id']) ? (string)$_GET['branch_id'] : '',
+            'department_id' => isset($_GET['department_id']) ? (string)$_GET['department_id'] : '',
+            'type'          => (string)($_GET['type'] ?? ''),
+            'template_id'   => isset($_GET['template_id']) ? (string)$_GET['template_id'] : '',
+            'date_from'     => (string)($_GET['date_from'] ?? ''),
+            'date_to'       => (string)($_GET['date_to'] ?? ''),
+            // محجوز للتوافق مع روابط قديمة؛ الواجهة الآن تستخدم «الترتيب» بدلاً منه.
+            'status'        => (string)($_GET['status'] ?? ''),
+            'score_min'     => (string)($_GET['score_min'] ?? ''),
+            'score_max'     => (string)($_GET['score_max'] ?? ''),
+            'coverage'      => (string)($_GET['coverage'] ?? ''),
+            'sort'          => (string)($_GET['sort'] ?? ''),
+            'dir'           => (string)($_GET['dir'] ?? ''),
         ];
 
-        // الترقيم
-        $perPage = 15;
+        $perPage = (int)($_GET['per_page'] ?? 15);
+        if (!in_array($perPage, [15, 30, 50], true)) { $perPage = 15; }
+        $filters['per_page'] = $perPage;
         $currentPage = max(1, (int)($_GET['page'] ?? 1));
         $totalCount = $employeeModel->getEmployeesWithEvaluationSummaryCount($filters);
         $totalPages = max(1, (int)ceil($totalCount / $perPage));
@@ -51,15 +64,17 @@ class EvaluationController extends Controller {
         $departmentModel = new \App\Models\Department();
         $departments = $departmentModel->getAll();
 
-        // CD-040.7: templates (course/workshop/skill) that have at least one evaluation
+        // Templates (including individual) that have at least one evaluation for filtering
         $db = \App\Core\Database::getInstance();
         $db->query("SELECT t.id, t.template_name, t.target_type, COUNT(e.id) AS eval_count
                     FROM form_templates t
                     JOIN evaluations e ON e.template_id = t.id
-                    WHERE t.target_type IN ('employee_in_course','employee_in_workshop','skill')
+                    WHERE t.target_type IN ('employee','employee_in_course','employee_in_workshop','skill')
                     GROUP BY t.id, t.template_name, t.target_type
-                    ORDER BY t.target_type, t.template_name");
+                    ORDER BY FIELD(t.target_type,'employee','employee_in_course','employee_in_workshop','skill'), t.template_name");
         $templatesWithEvals = $db->fetchAll();
+
+        // CD-043-EF: لم يعد هناك فلتر حالة في الواجهة، لذا أُزيل استعلام عدّ الحالات.
 
         $data = [
             'pageTitle' => 'ملفات أداء الموظفين',
@@ -95,10 +110,11 @@ class EvaluationController extends Controller {
 
         $evaluatorName = '';
         $evaluatorTitle = '';
-        $user = Auth::user();
-        if ($user && !empty($user->employee_id)) {
+        // DIR-UAT-FIXES-PHASE2/1.2: القيم الافتراضية تُقرأ من users.employee_id في DB (لا من الجلسة).
+        $userEmployeeId = EvaluatorResolver::currentUserEmployeeId((int)Auth::id());
+        if ($userEmployeeId !== null) {
             $empModel = new Employee();
-            $emp = $empModel->findById((int)$user->employee_id);
+            $emp = $empModel->findById($userEmployeeId);
             if ($emp) {
                 $evaluatorName = $emp->full_name;
                 $evaluatorTitle = $emp->position_title ?? '';
@@ -114,6 +130,9 @@ class EvaluationController extends Controller {
             // CD-040.3.1: سلالم التقديرات للبطاقة السفلية (final_grade_id) —
             // كانت مفقودة فظهرت القائمة فارغة في وضع الإنشاء
             'gradingScales'  => (new \App\Models\GradingScale())->getActive(),
+            // CD-043-PHASE2: نفس مصدر بيانات المكوّن القابل للبحث في شاشة الموظفين
+            // (الأنواع الأربعة المعتمدة فقط، قراءة فقط).
+            'templatePickerData' => (new Template())->getActiveEmployeeTemplatesForPicker(),
         ];
 
         $this->view('evaluations/create', $data);
@@ -235,37 +254,25 @@ class EvaluationController extends Controller {
             return;
         }
 
-        // 4. إذا كان كل شيء سليماً، قم بتجميع بيانات المقيّم (داخلي أو خارجي)
-        $isExternal = isset($_POST['is_external_evaluator']) && $_POST['is_external_evaluator'] == '1';
-        $evaluatorEmployeeId = null;
-        $evaluatorName = trim($_POST['evaluator_name'] ?? '');
-        $evaluatorTitle = trim($_POST['evaluator_title'] ?? '');
-        if ($isExternal) {
-            if ($evaluatorName === '' && $evaluatorTitle === '') {
-                Flash::set('يجب إدخال مسؤول التقييم أو الصفة على الأقل للمقيّم الخارجي.', 'danger');
-                $this->redirect('/evaluations/create');
-                return;
-            }
-            if (preg_match('/^[=+@-]/', ltrim($evaluatorName)) || preg_match('/^[=+@-]/', ltrim($evaluatorTitle))) {
-                Flash::set('اسم أو صفة المقيّم لا يمكن أن تبدأ بصيغة Excel.', 'danger');
-                $this->redirect('/evaluations/create');
-                return;
-            }
-        } else {
-            $currentUserEmployeeId = (int)(Auth::user()->employee_id ?? 0);
-            $evaluatorEmployeeId = !empty($_POST['evaluator_employee_id'])
-                ? (int)$_POST['evaluator_employee_id']
-                : ($currentUserEmployeeId > 0 ? $currentUserEmployeeId : null);
-            if ($evaluatorEmployeeId) {
-                $evalEmp = (new Employee())->findById($evaluatorEmployeeId);
-                if ($evalEmp) { $evaluatorName = $evalEmp->full_name; $evaluatorTitle = $evalEmp->position_title ?? ''; }
-            }
-            if (!$evaluatorEmployeeId && $evaluatorName === '' && $evaluatorTitle === '') {
-                Flash::set('يجب اختيار مقيّم داخلي أو إدخال بيانات مقيّم خارجي.', 'danger');
-                $this->redirect('/evaluations/create');
-                return;
-            }
+        // 4. DIR-UAT-FIXES-PHASE2/1.2: حل المقيّم مركزياً (ربط اختياري أو نص حر).
+        $resolvedEvaluator = EvaluatorResolver::resolve(
+            (int)($_POST['evaluator_employee_id'] ?? 0),
+            (string)($_POST['evaluator_name'] ?? ''),
+            (string)($_POST['evaluator_title'] ?? '')
+        );
+        if ($resolvedEvaluator['error'] !== null) {
+            Flash::set($resolvedEvaluator['error'], 'danger');
+            $this->redirect('/evaluations/create');
+            return;
         }
+        if (preg_match('/^[=+@-]/', ltrim($resolvedEvaluator['name'])) || preg_match('/^[=+@-]/', ltrim($resolvedEvaluator['title']))) {
+            Flash::set('اسم أو صفة المقيّم لا يمكن أن تبدأ بصيغة Excel.', 'danger');
+            $this->redirect('/evaluations/create');
+            return;
+        }
+        $evaluatorEmployeeId = $resolvedEvaluator['employee_id'];
+        $evaluatorName = $resolvedEvaluator['name'];
+        $evaluatorTitle = $resolvedEvaluator['title'];
         $data = [
             'template_id' => (int)$_POST['template_id'],
             'evaluation_type' => $evaluationType,
@@ -368,6 +375,8 @@ class EvaluationController extends Controller {
             'branches'       => $branches,
             'evaluatorName'  => $evaluation->evaluator_name ?? ($evaluator->full_name ?? ''),
             'evaluatorTitle' => $evaluation->evaluator_title ?? ($evaluator->position_title ?? ''),
+            // CD-043-PHASE2: بيانات المكوّن القابل للبحث (وضع التعديل مقفل على القالب الحالي)
+            'templatePickerData' => (new Template())->getActiveEmployeeTemplatesForPicker(),
         ];
 
         // CD-040: render the SAME unified create.php view in edit mode
@@ -398,8 +407,9 @@ class EvaluationController extends Controller {
 
         $evaluationModel = new Evaluation();
         $evaluation = $evaluationModel->findById($evaluationId);
-        if (!$evaluation || $evaluation->status !== 'draft' || !$this->canEditAssignedEvaluation($evaluation)) {
-            Flash::set('لا يمكنك حفظ هذا التقييم لأنه غير مسند إليك أو لم يعد مسودة.', 'error');
+        $editableStatuses = ['draft', 'pending_review', 'approved', 'completed'];
+        if (!$evaluation || !in_array((string)$evaluation->status, $editableStatuses, true) || !$this->canEditAssignedEvaluation($evaluation)) {
+            Flash::set('لا يمكنك حفظ هذا التقييم لأنه غير مسند إليك أو حالته لا تسمح بالتعديل.', 'error');
             $this->redirect('/dashboard');
             return;
         }
@@ -410,35 +420,13 @@ class EvaluationController extends Controller {
             return;
         }
 
-        // CD-029: ربط التقييم بالدورة/الورشة — إلزامي لـ employee_in_course/workshop
-        $targetType = $template['target_type'] ?? 'employee';
-        $contextType = null;
-        $contextId = null;
-        if ($targetType === 'employee_in_course') {
-            $contextId = (int)($_POST['context_course_id'] ?? 0);
-            if ($contextId < 1) {
-                Flash::set('يجب اختيار الدورة التدريبية قبل الحفظ.', 'error');
-                $this->redirect("/evaluations/{$evaluationId}/fill");
-                return;
-            }
-            $contextType = 'course';
-        } elseif ($targetType === 'employee_in_workshop') {
-            $contextId = (int)($_POST['context_workshop_id'] ?? 0);
-            if ($contextId < 1) {
-                Flash::set('يجب اختيار الورشة قبل الحفظ.', 'error');
-                $this->redirect("/evaluations/{$evaluationId}/fill");
-                return;
-            }
-            $contextType = 'workshop';
-        }
-        // حفظ context في التقييم إن وُجد
-        if ($contextType && $contextId) {
-            $this->saveEvaluationContext($evaluationId, $contextType, $contextId);
-        }
-
+        // BUG-4: validate descriptive overall grade BEFORE any DB write/context save.
         $manualGrade = null;
-        $mode = $template['evaluation_mode'] ?? 'numeric';
-        if (in_array($mode, ['descriptive', 'mixed'], true)) {
+        $mode = $template['evaluation_mode'] ?? 'general';
+        // DIR-TEMPLATE-BUILDER-COMPREHENSIVE-FIX-V1.0/2.1:
+        // mixed = numeric always; overall_grade is optional for mixed and must not block/override scoring.
+        // descriptive still requires an overall grade.
+        if ($mode === 'descriptive') {
             // CD-023: أولاً، ابحث عن إجابة قسم "التقدير العام" في النتائج
             $overallGradeAnswer = $this->extractOverallGradeAnswer($template, $results);
             if ($overallGradeAnswer !== null) {
@@ -468,10 +456,44 @@ class EvaluationController extends Controller {
             }
         }
 
+        // CD-029: ربط التقييم بالدورة/الورشة — إلزامي لـ employee_in_course/workshop
+        $targetType = $template['target_type'] ?? 'employee';
+        $contextType = null;
+        $contextId = null;
+        if ($targetType === 'employee_in_course') {
+            $contextId = (int)($_POST['context_course_id'] ?? 0);
+            if ($contextId < 1) {
+                Flash::set('يجب اختيار الدورة التدريبية قبل الحفظ.', 'error');
+                $this->redirect("/evaluations/{$evaluationId}/fill");
+                return;
+            }
+            $contextType = 'course';
+        } elseif ($targetType === 'employee_in_workshop') {
+            $contextId = (int)($_POST['context_workshop_id'] ?? 0);
+            if ($contextId < 1) {
+                Flash::set('يجب اختيار الورشة قبل الحفظ.', 'error');
+                $this->redirect("/evaluations/{$evaluationId}/fill");
+                return;
+            }
+            $contextType = 'workshop';
+        }
+        // حفظ context في التقييم إن وُجد
+        if ($contextType && $contextId) {
+            $this->saveEvaluationContext($evaluationId, $contextType, $contextId);
+        }
+
         $success = $evaluationModel->saveEvaluationResults($evaluationId, $results);
 
         if ($success) {
-            $isDescriptive = ($template['evaluation_mode'] ?? 'numeric') === 'descriptive';
+            // v39: حفظ «ملاحظة ورأي المقيم» في مسار fill/submit أيضاً
+            $evaluatorNote = $this->cleanEvaluatorNote($_POST['evaluator_notes'] ?? '');
+            $db = \App\Core\Database::getInstance();
+            $db->query('UPDATE evaluations SET notes=:notes WHERE id=:id');
+            $db->bind(':notes', $evaluatorNote);
+            $db->bind(':id', $evaluationId);
+            $db->execute();
+
+            $isDescriptive = ($template['evaluation_mode'] ?? 'general') === 'descriptive';
             // CD-026: للقوالب الوصفية، final_score على مقياس 0-100 (max_value) لا 1-5
             $finalScore = $isDescriptive
                 ? $evaluationModel->calculateFinalScore($evaluationId)
@@ -498,6 +520,16 @@ class EvaluationController extends Controller {
                 return;
             }
             Audit::log('EVALUATION_SUBMITTED', $evaluationId, 'evaluations');
+
+            // Rope 2: إشعار المشرفين باكتمال تقييم موظف — يفتح الإشعار مباشرة صفحة العرض
+            \App\Core\Auth::notifyAdmins(
+                'تقييم موظف مكتمل',
+                'تم حفظ وإرسال تقييم «' . ($evaluation->employee_name ?? '') . '» (#' . $evaluationId . ')'
+                    . ($manualGrade ? ' بتقدير «' . $manualGrade->grade_label . '»' : '')
+                    . ' بنجاح.',
+                'success',
+                '/evaluations/' . $evaluationId . '/show'
+            );
 
             // CD-036/CD-037: تحديث program_participants (الجدول الموحَّد) عند إكمال تقييم برنامج
             // context_id يشير الآن إلى training_programs.id (بعد الترحيل v4.1)
@@ -545,6 +577,7 @@ class EvaluationController extends Controller {
         $results      = $_POST['results'] ?? [];
         $evaluatorName  = trim((string)($_POST['evaluator_name'] ?? ''));
         $evaluatorTitle = trim((string)($_POST['evaluator_title'] ?? ''));
+        $evaluatorNote  = $this->cleanEvaluatorNote($_POST['evaluator_notes'] ?? '');
         $contextId    = (int)($_POST['context_id'] ?? 0);
         $contextType  = (string)($_POST['context_type'] ?? '');
 
@@ -557,6 +590,48 @@ class EvaluationController extends Controller {
             $db = \App\Core\Database::getInstance();
             $evalModel = new Evaluation();
 
+            // BUG-4: validate descriptive overall grade BEFORE any DB write.
+            $template = (new Template())->getTemplateWithStructure($templateId);
+            if (!$template) {
+                $this->json(['error' => 'قالب التقييم غير موجود.'], 404);
+                return;
+            }
+            $mode = $template['evaluation_mode'] ?? 'general';
+            $manualGrade = null;
+            if ($mode === 'descriptive') {
+                $gradeId = (int)($_POST['final_grade_id'] ?? 0);
+                if ($gradeId > 0) {
+                    $gs = (new \App\Models\GradingScale())->findActiveById($gradeId);
+                    if ($gs) { $manualGrade = $gs; }
+                }
+                if (!$manualGrade) {
+                    $this->json(['error' => 'اختر تقديرًا عامًا صالحًا من سلم التقديرات النشط.'], 400);
+                    return;
+                }
+            }
+
+            // DIR-TEMPLATE-BUILDER-COMPREHENSIVE-FIX-V1.0/2.5:
+            // سياق الدورة/الورشة إلزامي لأنواع employee_in_course/workshop.
+            $targetType = $template['target_type'] ?? 'employee';
+            if ($targetType === 'employee_in_course') {
+                if ($contextId < 1 || $contextType !== 'course') {
+                    $this->json(['error' => 'يجب اختيار الدورة التدريبية قبل الحفظ.'], 400);
+                    return;
+                }
+            } elseif ($targetType === 'employee_in_workshop') {
+                if ($contextId < 1 || $contextType !== 'workshop') {
+                    $this->json(['error' => 'يجب اختيار الورشة قبل الحفظ.'], 400);
+                    return;
+                }
+            }
+
+            // DIR-UAT-FIXES-PHASE2/1.2: حل المقيّم مركزياً — لا 0 أبداً، ربط اختياري أو نص حر.
+            $resolvedEvaluator = EvaluatorResolver::resolve(
+                (int)($_POST['evaluator_employee_id'] ?? 0),
+                $evaluatorName,
+                $evaluatorTitle
+            );
+
             if ($existingId > 0) {
                 // UPDATE existing draft
                 $evaluation = $evalModel->findById($existingId);
@@ -564,21 +639,34 @@ class EvaluationController extends Controller {
                     $this->json(['error' => 'التقييم غير موجود'], 404);
                     return;
                 }
-                if ($evaluation->status !== 'draft') {
-                    $this->json(['error' => 'لا يمكن تعديل تقييم غير مسودة'], 400);
+                $editableStatuses = ['draft', 'pending_review', 'approved', 'completed'];
+                if (!in_array((string)$evaluation->status, $editableStatuses, true)) {
+                    $this->json(['error' => 'لا يمكن تعديل تقييم في هذه الحالة'], 400);
                     return;
                 }
                 if (!$this->canEditAssignedEvaluation($evaluation)) {
                     $this->json(['error' => 'هذا التقييم غير مسند إليك'], 403);
                     return;
                 }
+                if ($resolvedEvaluator['error'] !== null) {
+                    // لا نرفض تعديل مسودة قائمة: نحافظ على مقيّم التقييم الحالي.
+                    $resolvedEvaluator = [
+                        'employee_id' => ($evaluation->evaluator_employee_id !== null && (int)$evaluation->evaluator_employee_id > 0)
+                            ? (int)$evaluation->evaluator_employee_id : null,
+                        'name'        => (string)($evaluation->evaluator_name ?? ''),
+                        'title'       => (string)($evaluation->evaluator_title ?? ''),
+                        'error'       => null,
+                    ];
+                }
                 $evaluationId = $existingId;
                 $evalModel->saveEvaluationResults($evaluationId, $results);
                 // refresh evaluator fields
-                $db->query('UPDATE evaluations SET evaluator_name=:en, evaluator_title=:et, evaluation_date=:ed WHERE id=:id');
-                $db->bind(':en', $evaluatorName);
-                $db->bind(':et', $evaluatorTitle);
+                $db->query('UPDATE evaluations SET evaluator_employee_id=:eval_emp, evaluator_name=:en, evaluator_title=:et, evaluation_date=:ed, notes=:notes WHERE id=:id');
+                $db->bind(':eval_emp', $resolvedEvaluator['employee_id']);
+                $db->bind(':en', $resolvedEvaluator['name']);
+                $db->bind(':et', $resolvedEvaluator['title']);
                 $db->bind(':ed', $evalDate);
+                $db->bind(':notes', $evaluatorNote);
                 $db->bind(':id', $evaluationId);
                 $db->execute();
             } else {
@@ -597,21 +685,14 @@ class EvaluationController extends Controller {
                     $this->json(['error' => 'الموظف غير موجود'], 404);
                     return;
                 }
-                // CD-040.2: احترم evaluator_employee_id المُرسل من النموذج إن وُجد،
-                // وإلا استخدم مستخدم الجلسة. ثم اجلب الاسم/الصفة من سجل ذلك الموظف
-                // لضمان تطابق المعرف مع الاسم (كان يُتجاهل ويُحفظ من الجلسة).
-                $user = Auth::user();
-                $postedEvalId = (int)($_POST['evaluator_employee_id'] ?? 0);
-                $evaluatorEmpId = $postedEvalId > 0
-                    ? $postedEvalId
-                    : ($user && !empty($user->employee_id) ? (int)$user->employee_id : null);
-                if ($evaluatorEmpId) {
-                    $evalEmp = $empModel->findById($evaluatorEmpId);
-                    if ($evalEmp) {
-                        $evaluatorName = $evalEmp->full_name;
-                        $evaluatorTitle = $evaluatorTitle ?: ($evalEmp->position_title ?? '');
-                    }
+                // DIR-UAT-FIXES-PHASE2/1.2: المقيّم إما موظف مسجّل (ربط) أو نص حر — بدون 0.
+                if ($resolvedEvaluator['error'] !== null) {
+                    $this->json(['error' => $resolvedEvaluator['error']], 400);
+                    return;
                 }
+                $evaluatorEmpId = $resolvedEvaluator['employee_id'];
+                $evaluatorName = $resolvedEvaluator['name'];
+                $evaluatorTitle = $resolvedEvaluator['title'];
                 // template target → evaluation_type
                 $db->query('SELECT target_type FROM form_templates WHERE id=:id');
                 $db->bind(':id', $templateId);
@@ -623,15 +704,19 @@ class EvaluationController extends Controller {
                     elseif ($tt === 'workshop' || $tt === 'employee_in_workshop') $evalType = 'workshop';
                 }
                 try {
+                    // v38: حل معرّف المستخدم قبل تحضير INSERT، حتى يُربط :user على نفس الـ statement
+                    $uid = (int)Auth::id(); if ($uid < 1) $uid = 1;
+                    $db->query('SELECT id FROM users WHERE id = :id'); $db->bind(':id', $uid);
+                    if (!$db->fetch()) $uid = 1;
                     $db->query(
                         'INSERT INTO evaluations
                             (template_id, status, evaluation_date, evaluation_type, evaluated_employee_id,
-                             evaluator_employee_id, evaluator_name, evaluator_title,
+                             evaluator_employee_id, evaluator_name, evaluator_title, notes,
                              employee_name, employee_code, branch_name, department_name, position_name,
                              entity_type, entity_id, created_by_user_id, created_at)
                          VALUES
                             (:tpl, "draft", :date, :etype, :emp,
-                             :eval_emp, :eval_name, :eval_title,
+                             :eval_emp, :eval_name, :eval_title, :notes,
                              :emp_name, :emp_code, :branch, :dept, :pos,
                              "employee", :entity, :user, NOW())'
                     );
@@ -643,14 +728,12 @@ class EvaluationController extends Controller {
                     $db->bind(':eval_emp', $evaluatorEmpId);
                     $db->bind(':eval_name', $evaluatorName);
                     $db->bind(':eval_title', $evaluatorTitle);
+                    $db->bind(':notes', $evaluatorNote);
                     $db->bind(':emp_name', $emp->full_name);
-                    $db->bind(':emp_code', $emp->emp_code);
+                    $db->bind(':emp_code', $emp->emp_code ?? ''); // DIR-BULK-CREATE-FIX-V2.0: evaluations.employee_code NOT NULL
                     $db->bind(':branch', $emp->branch_name ?? '');
                     $db->bind(':dept', $emp->department_name ?? '');
                     $db->bind(':pos', $emp->position_title ?? '');
-                    $uid = (int)Auth::id(); if ($uid < 1) $uid = 1;
-                    $db->query('SELECT id FROM users WHERE id = :id'); $db->bind(':id', $uid);
-                    if (!$db->fetch()) $uid = 1;
                     $db->bind(':user', $uid);
                     $db->execute();
                     $evaluationId = (int)$db->lastInsertId();
@@ -678,29 +761,12 @@ class EvaluationController extends Controller {
             // compute final score + finalize status
             $isUnit = false; // unified page is employee-only
             $nextStatus = $isUnit ? 'pending_review' : 'completed';
-            $template = (new Template())->getTemplateWithStructure($templateId);
-            $mode = $template['evaluation_mode'] ?? 'numeric';
-
-            // CD-040.3: التقدير العام «ناتج نظام» — للوصفي/المختلط:
-            // final_score = max_value للدرجة المختارة من grading_scales (مثلاً ممتاز→100)
-            // grade_label يُحفظ مباشرة في evaluations. لا اعتماد على evaluation_answers.
-            $manualGrade = null;
+            // BUG-4: $template/$mode/$manualGrade validated before any DB write.
             $finalScore = null;
-            if (in_array($mode, ['descriptive', 'mixed'], true)) {
-                $gradeId = (int)($_POST['final_grade_id'] ?? 0);
-                if ($gradeId > 0) {
-                    $gs = (new \App\Models\GradingScale())->findActiveById($gradeId);
-                    if ($gs) {
-                        $manualGrade = $gs;
-                        $finalScore = (float)$gs->max_value;  // ★ ممتاز → 100.00
-                    }
-                }
-                // للقالب المختلط: إن لم يُختر تقدير، احسب من الأقسام الرقمية
-                if ($finalScore === null && $mode === 'mixed') {
-                    $finalScore = $evalModel->calculateFinalScore($evaluationId);
-                }
+            if ($mode === 'descriptive') {
+                $finalScore = (float)$manualGrade->max_value;  // ★ ممتاز → 100.00
             } else {
-                // numeric: المتوسط المرجّح للأقسام
+                // numeric/mixed: المتوسط المرجّح للأقسام (mixed رقمي دائمًا)
                 $finalScore = $evalModel->calculateFinalScore($evaluationId);
             }
 
@@ -732,6 +798,19 @@ class EvaluationController extends Controller {
                 'template_id' => $templateId,
                 'mode' => $existingId > 0 ? 'update' : 'create',
             ]);
+
+            // Rope 2: إشعار المشرفين باكتمال/تحديث تقييم — يفتح الإشعار مباشرة صفحة العرض
+            $savedEmployeeName = $existingId > 0
+                ? ($evaluation->employee_name ?? '')
+                : ($emp->full_name ?? '');
+            \App\Core\Auth::notifyAdmins(
+                $existingId > 0 ? 'تحديث تقييم موظف' : 'تقييم موظف مكتمل',
+                ($existingId > 0 ? 'تم تحديث تقييم «' : 'تم حفظ تقييم «') . $savedEmployeeName . '» (#' . $evaluationId . ')'
+                    . ($manualGrade ? ' بتقدير «' . $manualGrade->grade_label . '»' : '')
+                    . ' بنجاح.',
+                'success',
+                '/evaluations/' . $evaluationId . '/show'
+            );
 
             $this->json([
                 'success'       => true,
@@ -892,20 +971,34 @@ class EvaluationController extends Controller {
         }
 
         Auth::enforce('evaluations.edit'); // صلاحية جديدة للتعديل
+        if (!Auth::validateCsrfToken($_POST['_token'] ?? $_POST['csrf_token'] ?? null)) {
+            Flash::set('رمز الحماية غير صالح أو منتهي. يرجى تحديث الصفحة والمحاولة مرة أخرى.', 'danger');
+            $this->redirect('/evaluations');
+            return;
+        }
 
-        $evaluationId = (int)$_POST['evaluation_id'];
+        $evaluationId = (int)($_POST['evaluation_id'] ?? 0);
 
         $evaluationModel = new Evaluation();
-        // نستخدم دالة updateScoreAndStatus لتغيير الحالة وإعادة تعيين الدرجة إلى NULL
-        if ($evaluationModel->updateScoreAndStatus($evaluationId, null, 'draft')) {
-            Audit::log('EVALUATION_REOPENED', $evaluationId, 'evaluations');
-            Flash::set('تم إعادة فتح التقييم. يمكنك الآن تعديله.', 'info');
-            // توجيه المستخدم مباشرة إلى صفحة التعبئة
-            $this->redirect("/evaluations/{$evaluationId}/fill");
-        } else {
-            Flash::set('حدث خطأ أثناء إعادة فتح التقييم.', 'error');
+        $evaluation = $evaluationModel->findById($evaluationId);
+        if (!$evaluation) {
+            Flash::set('التقييم المطلوب غير موجود.', 'error');
             $this->redirect('/evaluations');
+            return;
         }
+
+        $template = (new Template())->getTemplateWithStructure((int)$evaluation->template_id);
+        $mode = (string)($template['evaluation_mode'] ?? 'general');
+
+        // T12 warning removed: mixed mode merged into general.
+        Audit::log('EVALUATION_REOPENED', $evaluationId, 'evaluations', [
+            'template_mode' => $mode,
+            'preserve_score' => true,
+            'previous_status' => (string)$evaluation->status,
+        ]);
+        Flash::set('تم فتح التقييم للتعديل. التغييرات لن تُعتمد حتى تضغط حفظ.', 'info');
+        // توجيه المستخدم مباشرة إلى صفحة التعبئة
+        $this->redirect("/evaluations/{$evaluationId}/fill");
 
 }
  /**
@@ -1074,6 +1167,12 @@ class EvaluationController extends Controller {
             $db->bind(':eid', $employeeId);
             $db->execute();
         }
+    }
+
+    /** v39: تنظيف «ملاحظة ورأي المقيم» — حد 4000 حرف، وnull عند الفراغ. */
+    private function cleanEvaluatorNote($value): ?string {
+        $value = trim((string)$value);
+        return $value === '' ? null : mb_substr($value, 0, 4000, 'UTF-8');
     }
 
     /** Only the assigned evaluator may change a draft; administrators retain their established report access. */

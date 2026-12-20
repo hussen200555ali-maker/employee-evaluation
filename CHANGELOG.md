@@ -1,5 +1,27 @@
 # سجل التغييرات
 
+## 2026-11-24 — DIR-RATING-SETTINGS-AUDIT-V1.0: أرشفة صفحة إعدادات التصنيف (تجميد الكود)
+
+- **السبب:** صفحة `/settings/rating` كانت «جزيرة معزولة»؛ تحفظ في `rating_settings` بينما التقييم والتقارير تقرأ فعلياً من `grading_scales`، فكانت تُخدع المستخدم بدعوى «تنعكس فوراً على كل التقارير».
+- **ما تغير:** أُخفي رابط «إعدادات التصنيف» من القائمة الجانبية، وعُطّل مسار الحفظ `POST settings/rating/save`، وأصبح `GET settings/rating` مجرد توجيه آمن إلى `/grading-scales` مع رسالة: «تم نقل إعدادات التصنيف إلى صفحة سلم التقديرات» (لا 404 للروابط المحفوظة).
+- **الدين التقني (Technical Debt):** `app/Models/RatingSetting.php`، `app/Views/settings/rating.php`، جدول `rating_settings` وبياناته، وطريقة `SettingsController::saveRating()` أصبحت **كوداً ميتاً**؛ يُخطط لحذفها بالكامل في **v2.0** مع حذف المسار المتبقي. لم يُمسّ `grading_scales` ولا صفحة `/grading-scales`.
+
+## 2026-11-24 — CD-043: Smart Prefill Refactor — Phase 1 (قيد المراجعة)
+
+- توحيد مسار العدّ والتنزيل في `EvaluationExcelController::resolveExportRequest()` بحيث تُطبَّق قواعد الاستراتيجية والنطاق والحدود نفسه في `exportCount()` و`downloadExport()`.
+- إخفاء الخيار 4 (الجهة المنفذة) وتعطيله للقوالب غير البرنامجية، وتعطيل فلاتر فرع/قسم الموظف عند تفعيل الخيار 4 مع اعتماد فلاتر البرنامج/المنفذ (Q1/Q5).
+- فرض نطاق المستخدم (A7) في طبقة البيانات: `ReportScopeService` يُحلَّل في المتحكّم ويُمرَّر كـ `options.scope` إلى `ExcelTemplateBuilder::scopeCondition()` كشرط SQL إلزامي لا يمكن توسيعه ببارامترات الطلب؛ سجل التدقيق يسجّل `scope_mode`.
+- الإبقاء على `blank` و`org` و`previous_evals`/`executing` دون تغيير Upsert أو `commitBatch()`؛ مكافحة التكرار E-017 وإصلاحات BUG-001/002/004 محفوظة.
+- التحقق: `php -l` نظيف على الملفات المعدَّلة؛ `ExcelTemplateExportSmoke 12/12` (شامل حدود A2 ونطاق A7)، `ExcelWorkflowSmoke 5/5`، `ExcelImportValidationSmoke 4/4`؛ `runner.php` 123 نجاح / 5 فشل معروف (خط الأساس). UAT: الخيار 4 مخفي/معطل لقالب الموظف، ويظهر ويعمل لقالب الدورة؛ طلب العدّ للخيار 4 لا يرسل `branch_id` ولا `department_id`.
+
+## 2026-11-24 — CD-043: إغلاق ثغرات استيراد Excel (V2.0 / V2.1 / معاينة التكرار)
+
+- **DIR-BULK-CREATE-FIX-V2.0:** مطابقة الموظف بالاسم عند غياب الكود، وتحديث `employees.emp_code` من `NULL` إلى الكود الحقيقي بدل إنشاء موظف مكرر (لا توليد أكواد `EMP/AUTO`)؛ الاستيراد يخزّن `NULL` عند غياب الكود.
+- **DIR-BULK-CREATE-FIX-V2.1:** تناظر تحديث الاسم — تحويل الاسم الوهمي `موظف بدون اسم` (أو الفارغ) إلى الاسم الحقيقي القادم من Excel، مع شرط `WHERE` يحمي الأسماء الحقيقية الحالية من التحديث.
+- **DIR-EXCEL-PREVIEW-DUP-CHECK-V1.0:** كشف مبكر لتكرار `uq_eval_once` داخل `validateSingleRow()` في مرحلة المعاينة بنفس مفتاح الحفظ (`evaluated_employee_id + template_id + evaluation_date + IFNULL(context_id,0)`)؛ تقييم نهائي أو مسودة لمقيّم آخر يُظهر `E-017` (صف أحمر، إخفاء زر الاعتماد)، ومسودة نفس المقيّم تبقى صالحة حفاظاً على Upsert. كتلة فحص التكرار في `commitBatch()` بقيت دون تغيير كخط دفاع أخير.
+- **التحقق:** UAT على `employee_evaluation_uat` (حالات التكرار النهائي/السياق/تغيير التاريخ/المسودات) + إثبات DOM لشاشة المعاينة؛ smokes `10/10`، `5/5`، `4/4`، `3/3`؛ `runner.php` 123 نجح / 5 فشل معروف (خط الأساس)؛ `php -l` وبوابة UTF-8 نظيفة.
+- **النسخ الاحتياطية:** `docs/CD-043/backups/2026-11-24_quickadd_v2/`، `.../2026-11-24_quickadd_v21/`، `.../2026-11-24_excel_preview_dup/`.
+
 ## 2026-11-08 — CD-026: التنفيذ الشامل (أمن + تدريب + مهارات + محرك)
 
 - **أمن P0:** إزالة كلمات مرور plaintext من audit_logs (UserController)؛ تأمين ApiController بمصادقة إلزامية؛ تحويل مسارات backup التدميرية GET→POST؛ إضافة 10 صلاحيات مفقودة للـ seeder.

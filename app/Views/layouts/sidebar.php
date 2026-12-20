@@ -1,6 +1,9 @@
 <?php
 use App\Core\Auth;
 
+// DIR-UAT-FIXES-PHASE2/3.1: ضمان أن الاسم المعروض في الشريط الجانبي محدَّث من DB.
+Auth::refreshUser();
+
 // المسار الحالي (بدون استعلام) بعد إزالة بادئة APP_URL — لاستخدامه في تحديد الرابط النشط.
 $__currentRaw = parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_PATH) ?: '';
 $__basePath = parse_url(APP_URL, PHP_URL_PATH) ?: '';
@@ -40,7 +43,7 @@ $__avatarLetter = mb_substr(trim((string)$__displayName) !== '' ? (string)$__dis
 
     <!-- بطاقة المستخدم -->
     <?php if (Auth::check()): ?>
-    <div class="sidebar-profile">
+    <a class="sidebar-profile sidebar-profile--link<?php echo $__isActive('/profile') ? ' sidebar-profile--active' : ''; ?>" href="<?php echo APP_URL; ?>/profile" aria-label="فتح صفحة حسابي" title="حسابي">
         <div class="sidebar-avatar" aria-hidden="true"><?php echo htmlspecialchars($__avatarLetter, ENT_QUOTES, 'UTF-8'); ?></div>
         <div class="sidebar-profile-info">
             <span class="sidebar-profile-name"><?php echo htmlspecialchars($__displayName, ENT_QUOTES, 'UTF-8'); ?></span>
@@ -48,7 +51,7 @@ $__avatarLetter = mb_substr(trim((string)$__displayName) !== '' ? (string)$__dis
             <span class="sidebar-profile-role"><?php echo htmlspecialchars($__roleLabel, ENT_QUOTES, 'UTF-8'); ?></span>
             <?php endif; ?>
         </div>
-    </div>
+    </a>
 
     <!-- البحث السريع -->
     <div class="sidebar-search">
@@ -122,7 +125,7 @@ $__avatarLetter = mb_substr(trim((string)$__displayName) !== '' ? (string)$__dis
             <?php endif; ?>
 
             <!-- ================= التقييمات (CD-040.4) ================= -->
-            <?php if (Auth::userHasPermission('evaluations.create') || Auth::userHasPermission('reports.view.all')): ?>
+            <?php if (Auth::userHasPermission('evaluations.create') || Auth::userHasPermission('evaluations.fill') || Auth::userHasPermission('evaluations.export') || Auth::userHasPermission('reports.view.all')): ?>
             <li class="sidebar-category <?php echo ($__isActive('/evaluations') || $__isActive('/evaluations/create')) ? 'open' : ''; ?>">
                 <button type="button" class="sidebar-category-toggle" aria-expanded="false">
                     <span class="sidebar-category-label"><i class="fas fa-clipboard-check sidebar-cat-ico"></i> التقييمات</span>
@@ -133,8 +136,11 @@ $__avatarLetter = mb_substr(trim((string)$__displayName) !== '' ? (string)$__dis
                     <li><a class="sidebar-sublink <?php echo $__isActive('/evaluations/create') ? 'active' : ''; ?>" href="<?php echo APP_URL; ?>/evaluations/create"><i class="fas fa-pen-square fa-fw me-2"></i> التقييم الفردي</a></li>
                     <li><a class="sidebar-sublink <?php echo $__isActive('/evaluations/bulk-create') ? 'active' : ''; ?>" href="<?php echo APP_URL; ?>/evaluations/bulk-create"><i class="fas fa-table fa-fw me-2"></i> التقييم الجماعي</a></li>
                     <?php endif; ?>
+                    <?php if (Auth::userHasPermission('evaluations.fill') || Auth::userHasPermission('evaluations.export')): ?>
+                    <li><a class="sidebar-sublink <?php echo $__isActive('/evaluations/excel') ? 'active' : ''; ?>" href="<?php echo APP_URL; ?>/evaluations/excel/import"><i class="fas fa-file-excel fa-fw me-2"></i> استيراد وتصدير Excel</a></li>
+                    <?php endif; ?>
                     <?php if (Auth::userHasPermission('reports.view.all')): ?>
-                    <li><a class="sidebar-sublink <?php echo $__isActive('/evaluations') && !$__isActive('/evaluations/create') && !$__isActive('/evaluations/bulk-create') ? 'active' : ''; ?>" href="<?php echo APP_URL; ?>/evaluations"><i class="fas fa-folder-open fa-fw me-2"></i> ملفات أداء الموظفين<?php if ($__pendingEvals !== null && $__pendingEvals > 0): ?> <span class="badge bg-warning text-dark ms-1"><?php echo $__pendingEvals; ?></span><?php endif; ?></a></li>
+                    <li><a class="sidebar-sublink <?php echo $__isActive('/evaluations') && !$__isActive('/evaluations/create') && !$__isActive('/evaluations/bulk-create') && !$__isActive('/evaluations/excel') ? 'active' : ''; ?>" href="<?php echo APP_URL; ?>/evaluations"><i class="fas fa-folder-open fa-fw me-2"></i> ملفات أداء الموظفين<?php if ($__pendingEvals !== null && $__pendingEvals > 0): ?> <span class="badge bg-warning text-dark ms-1"><?php echo $__pendingEvals; ?></span><?php endif; ?></a></li>
                     <?php endif; ?>
                 </ul>
             </li>
@@ -211,7 +217,7 @@ $__avatarLetter = mb_substr(trim((string)$__displayName) !== '' ? (string)$__dis
 
             <!-- ================= الإدارة والنظام (L1) ================= -->
             <?php if (Auth::isAdmin() || Auth::userHasPermission('templates.manage') || Auth::userHasPermission('settings.manage') || Auth::userHasPermission('backup.manage') || Auth::userHasPermission('grading_scales.manage') || Auth::userHasPermission('users.view') || Auth::userHasPermission('roles.manage')): ?>
-            <li class="sidebar-category <?php echo ($__isActive('/templates') || $__isActive('/builder') || $__isActive('/settings') || $__isActive('/grading-scales') || $__isActive('/backup') || $__isActive('/admin/users') || $__isActive('/admin/roles')) ? 'open' : ''; ?>">
+            <li class="sidebar-category <?php echo ($__isActive('/templates') || $__isActive('/builder') || $__isActive('/settings') || $__isActive('/grading-scales') || $__isActive('/backup') || $__isActive('/admin/users') || $__isActive('/admin/roles') || $__isActive('/profile')) ? 'open' : ''; ?>">
                 <button type="button" class="sidebar-category-toggle" aria-expanded="false">
                     <span class="sidebar-category-label"><i class="fas fa-layer-group sidebar-cat-ico"></i> الإدارة والنظام</span>
                     <i class="fas fa-chevron-down sidebar-caret"></i>
@@ -230,9 +236,8 @@ $__avatarLetter = mb_substr(trim((string)$__displayName) !== '' ? (string)$__dis
                             <li><a class="sidebar-sublink <?php echo $__isActive('/templates') ? 'active' : ''; ?>" href="<?php echo APP_URL; ?>/templates"><i class="fas fa-drafting-compass fa-fw me-2"></i> القوالب</a></li>
                             <li><a class="sidebar-sublink <?php echo $__isActive('/builder/create') ? 'active' : ''; ?>" href="<?php echo APP_URL; ?>/builder/create"><i class="fas fa-plus-circle fa-fw me-2"></i> إنشاء قالب جديد</a></li>
                             <?php endif; ?>
-                            <?php if (Auth::userHasPermission('settings.manage')): ?>
-                            <li><a class="sidebar-sublink <?php echo $__isActive('/settings/rating') ? 'active' : ''; ?>" href="<?php echo APP_URL; ?>/settings/rating"><i class="fas fa-sliders-h fa-fw me-2"></i> إعدادات التصنيف</a></li>
-                            <?php endif; ?>
+                            <!-- DIR-RATING-SETTINGS-AUDIT-V1.0: تم أرشفة "إعدادات التصنيف"؛ المصدر الفعلي هو /grading-scales. -->
+
                             <?php if (Auth::userHasPermission('grading_scales.manage')): ?>
                             <li><a class="sidebar-sublink <?php echo $__isActive('/grading-scales') ? 'active' : ''; ?>" href="<?php echo APP_URL; ?>/grading-scales"><i class="fas fa-star fa-fw me-2"></i> سلم التقديرات</a></li>
                             <?php endif; ?>
@@ -260,6 +265,13 @@ $__avatarLetter = mb_substr(trim((string)$__displayName) !== '' ? (string)$__dis
                         </a>
                     </li>
                     <?php endif; ?>
+
+                    <!-- PROFILE-V1.0 — حسابي (تحت الأدوار وبنفس مستواه) -->
+                    <li>
+                        <a class="sidebar-link <?php echo $__isActive('/profile') ? 'active' : ''; ?>" href="<?php echo APP_URL; ?>/profile">
+                            <i class="fas fa-user-circle"></i> حسابي
+                        </a>
+                    </li>
 
                 </ul>
             </li>

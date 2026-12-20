@@ -9,6 +9,8 @@ use App\Models\Employee;
 use App\Models\Evaluation;
 use App\Models\Template;
 use App\Services\AveragesEngine;
+use App\Services\EmployeeMatcher;
+use App\Services\EvaluatorResolver;
 
 /**
  * CD-022 — Bulk Evaluation Controller
@@ -35,12 +37,13 @@ final class BulkEvaluationController extends Controller
         $branches = $db->fetchAll();
 
         // Get current user's employee info for evaluator fields
-        $user = Auth::user();
+        // DIR-UAT-FIXES-PHASE2/1.2: القيم الافتراضية من users.employee_id في DB (لا من الجلسة).
+        $userEmployeeId = EvaluatorResolver::currentUserEmployeeId((int)Auth::id());
         $evaluatorName = '';
         $evaluatorTitle = '';
-        if ($user && !empty($user->employee_id)) {
+        if ($userEmployeeId !== null) {
             $empModel = new Employee();
-            $emp = $empModel->findById((int)$user->employee_id);
+            $emp = $empModel->findById($userEmployeeId);
             if ($emp) {
                 $evaluatorName = $emp->full_name;
                 $evaluatorTitle = $emp->position_title ?? '';
@@ -76,7 +79,7 @@ final class BulkEvaluationController extends Controller
         $schema = [
             'id'                 => (int)$template['id'],
             'template_name'      => $template['template_name'],
-            'evaluation_mode'    => $template['evaluation_mode'] ?? 'numeric',
+            'evaluation_mode'    => $template['evaluation_mode'] ?? 'general',
             'evaluation_frequency' => $template['evaluation_frequency'] ?? 'yearly',
             'criteria'           => [],
         ];
@@ -146,30 +149,110 @@ final class BulkEvaluationController extends Controller
         $branchId = (int)($_POST['branch_id'] ?? 0);
         $deptId   = (int)($_POST['department_id'] ?? 0);
 
-        if ($fullName === '' || $empCode === '') {
-            $this->json(['error' => 'الاسم والرقم الوظيفي مطلوبان'], 400);
+        // CD-043: المنصب اختياري — الفراغ يعني NULL، وأي قيمة غير فارغة تُتحقق من positions.
+        $positionRaw = $_POST['position_id'] ?? '';
+        if (is_array($positionRaw)) {
+            $this->json(['error' => 'المنصب غير صالح'], 400);
+            return;
+        }
+        $positionRaw = trim((string)$positionRaw);
+
+        // DIR-BULK-CREATE-FIX-V2.0: يُكتفى بأحدهما؛ يُمنع فقط غياب الاثنين معاً.
+        if ($fullName === '' && $empCode === '') {
+            $this->json(['error' => 'الاسم أو الرقم الوظيفي مطلوب'], 400);
             return;
         }
 
         $db = Database::getInstance();
 
-        // Check for duplicate emp_code
-        $db->query('SELECT id FROM employees WHERE emp_code = :code');
-        $db->bind(':code', $empCode);
-        if ($db->fetch()) {
-            $this->json(['error' => 'الرقم الوظيفي موجود مسبقاً'], 409);
-            return;
+        // DIR-BULK-CREATE-FIX-V2.0: لا أكواد وهمية — يُخزَّن NULL عند غياب الرقم الحقيقي.
+        if ($fullName === '') {
+            $fullName = 'موظف بدون اسم';
+        }
+
+        // CD-043: التحقق من المنصب — ctype_digit + وجود فعلي في جدول positions.
+        $positionId    = null;
+        $positionTitle = '';
+        if ($positionRaw !== '') {
+            if (!ctype_digit($positionRaw)) {
+                $this->json(['error' => 'المنصب غير صالح'], 400);
+                return;
+            }
+            $db->query('SELECT id, title FROM positions WHERE id = :id LIMIT 1');
+            $db->bind(':id', (int)$positionRaw);
+            $positionRow = $db->fetch();
+            if (!$positionRow) {
+                $this->json(['error' => 'المنصب غير موجود'], 400);
+                return;
+            }
+            $positionId    = (int)$positionRow->id;
+            $positionTitle = (string)$positionRow->title;
+        }
+
+        // فحص التكرار للكود الحقيقي فقط (NULL لا يُكرَّر ولا يُفحص).
+        if ($empCode !== '') {
+            $db->query('SELECT id FROM employees WHERE emp_code = :code LIMIT 1');
+            $db->bind(':code', $empCode);
+            if ($db->fetch()) {
+                // DIR-UAT-FIXES-PHASE2/2.3: أعد بيانات الموظف الموجود مع 409 لدعم زر «استخدام الموظف الموجود».
+                $db->query('SELECT e.id, e.emp_code, e.full_name, d.name AS department_name, b.name AS branch_name, p.title AS position_title
+                            FROM employees e
+                            LEFT JOIN departments d ON d.id = e.department_id
+                            LEFT JOIN branches b ON b.id = e.branch_id
+                            LEFT JOIN positions p ON p.id = e.position_id
+                            WHERE e.emp_code = :code LIMIT 1');
+                $db->bind(':code', $empCode);
+                $existing = $db->fetch();
+                $payload = ['error' => 'الرقم الوظيفي موجود مسبقاً'];
+                if ($existing) {
+                    $payload['existing'] = $existing;
+                }
+                $this->json($payload, 409);
+                return;
+            }
+        }
+
+        // DIR-UAT-FIXES-ADDITIONAL/D: عند غياب الرقم الوظيفي، امنع تكرار
+        // الاسم + الفرع + القسم بعد التطبيع العربي الكامل (6 أنواع).
+        // المقارنة تتم في PHP على الأسماء المطبّعة (وليس في SQL) لضمان تطابق
+        // الهمزات/التاء المربوطة/الألف المقصورة/التشكيل/المسافات/الترقيم.
+        if ($empCode === '') {
+            $db->query(
+                'SELECT e.id, e.emp_code, e.full_name,
+                        d.name AS department_name, b.name AS branch_name, p.title AS position_title
+                   FROM employees e
+                   LEFT JOIN departments d ON d.id = e.department_id
+                   LEFT JOIN branches b ON b.id = e.branch_id
+                   LEFT JOIN positions p ON p.id = e.position_id
+                  WHERE e.branch_id <=> :branch
+                    AND e.department_id <=> :dept'
+            );
+            $db->bind(':branch', $branchId > 0 ? $branchId : null);
+            $db->bind(':dept', $deptId > 0 ? $deptId : null);
+            $candidates = $db->fetchAll();
+
+            foreach ($candidates as $candidate) {
+                if (EmployeeMatcher::namesEqual($fullName, (string)$candidate->full_name)) {
+                    $this->json([
+                        'error'    => 'يوجد موظف بنفس الاسم في نفس الفرع والقسم',
+                        'code'     => 'NAME_DUPLICATE',
+                        'existing' => $candidate,
+                    ], 400);
+                    return;
+                }
+            }
         }
 
         // Insert minimal employee
         $db->query(
-            'INSERT INTO employees (emp_code, full_name, branch_id, department_id, is_active, profile_status, created_at)
-             VALUES (:code, :name, :branch, :dept, 1, "incomplete", NOW())'
+            'INSERT INTO employees (emp_code, full_name, branch_id, department_id, position_id, is_active, profile_status, created_at)
+             VALUES (:code, :name, :branch, :dept, :position, 1, "incomplete", NOW())'
         );
-        $db->bind(':code', $empCode);
+        $db->bind(':code', $empCode !== '' ? $empCode : null);
         $db->bind(':name', $fullName);
         $db->bind(':branch', $branchId > 0 ? $branchId : null);
         $db->bind(':dept', $deptId > 0 ? $deptId : null);
+        $db->bind(':position', $positionId);
 
         if (!$db->execute()) {
             $this->json(['error' => 'تعذر إنشاء الموظف'], 500);
@@ -179,10 +262,11 @@ final class BulkEvaluationController extends Controller
         $employeeId = (int)$db->lastInsertId();
 
         // Return the new employee data
-        $db->query('SELECT e.id, e.emp_code, e.full_name, d.name AS department_name, b.name AS branch_name
+        $db->query('SELECT e.id, e.emp_code, e.full_name, d.name AS department_name, b.name AS branch_name, p.title AS position_title
                     FROM employees e
                     LEFT JOIN departments d ON d.id = e.department_id
                     LEFT JOIN branches b ON b.id = e.branch_id
+                    LEFT JOIN positions p ON p.id = e.position_id
                     WHERE e.id = :id');
         $db->bind(':id', $employeeId);
         $emp = $db->fetch();
@@ -195,6 +279,8 @@ final class BulkEvaluationController extends Controller
                 'full_name'       => $emp->full_name,
                 'department_name' => $emp->department_name ?? '',
                 'branch_name'     => $emp->branch_name ?? '',
+                'position_id'     => $positionId,
+                'position_title'  => $emp->position_title ?? $positionTitle,
             ],
         ]);
     }
@@ -213,21 +299,56 @@ final class BulkEvaluationController extends Controller
         $results    = $_POST['results'] ?? [];
         $evaluatorName  = trim((string)($_POST['evaluator_name'] ?? ''));
         $evaluatorTitle = trim((string)($_POST['evaluator_title'] ?? ''));
+        $evaluatorNote  = $this->cleanEvaluatorNote($_POST['evaluator_notes'] ?? '');
 
         if ($employeeId < 1 || $templateId < 1 || empty($results)) {
             $this->json(['error' => 'بيانات ناقصة'], 400);
             return;
         }
 
+        $db = Database::getInstance();
+        $ctxId = (int)($_POST['context_id'] ?? 0);
+        $ctxType = (string)($_POST['context_type'] ?? '');
+        $db->query('SELECT target_type FROM form_templates WHERE id = :id');
+        $db->bind(':id', $templateId);
+        $tplRow = $db->fetch();
+        $tplTargetType = $tplRow ? (string)$tplRow->target_type : '';
+        if ($tplTargetType === 'employee_in_course' && !($ctxId > 0 && $ctxType === 'course')) {
+            $this->json(['error' => 'يجب اختيار الدورة التدريبية قبل الحفظ.'], 400);
+            return;
+        }
+        if ($tplTargetType === 'employee_in_workshop' && !($ctxId > 0 && $ctxType === 'workshop')) {
+            $this->json(['error' => 'يجب اختيار الورشة قبل الحفظ.'], 400);
+            return;
+        }
+
+        // BUG-4 (hardening): descriptive grade must be valid BEFORE any DB write.
+        $finalGradeId = (int)($_POST['final_grade_id'] ?? 0);
+        if ($this->isDescriptiveTemplate($templateId) && !$this->hasValidDescriptiveGrade($results, $finalGradeId)) {
+            $this->json(['error' => 'التقييم الوصفي يتطلب تقديرًا عامًا صالحًا من سلم التقديرات النشط.'], 400);
+            return;
+        }
+
+        // DIR-UAT-FIXES-PHASE2/1.2: حل المقيّم قبل أي كتابة — لا 0 أبداً.
+        $resolvedEvaluator = EvaluatorResolver::resolve(
+            (int)($_POST['evaluator_employee_id'] ?? 0),
+            $evaluatorName,
+            $evaluatorTitle
+        );
+        if ($resolvedEvaluator['error'] !== null) {
+            $this->json(['error' => $resolvedEvaluator['error']], 400);
+            return;
+        }
+        $evaluatorName  = $resolvedEvaluator['name'];
+        $evaluatorTitle = $resolvedEvaluator['title'];
+
+        $db->beginTransaction();
         try {
-            $evaluationId = $this->createEvaluation($employeeId, $templateId, $evalDate, $evaluatorName, $evaluatorTitle);
-            $this->saveResults($evaluationId, $results, $templateId);
+            $evaluationId = $this->createEvaluation($employeeId, $templateId, $evalDate, $evaluatorName, $evaluatorTitle, $evaluatorNote, $resolvedEvaluator['employee_id']);
+            $this->saveResults($evaluationId, $results, $templateId, (int)($_POST['final_grade_id'] ?? 0));
 
             // CD-037: context + sync program_participants (parity with bulkSave)
-            $ctxId = (int)($_POST['context_id'] ?? 0);
-            $ctxType = (string)($_POST['context_type'] ?? '');
             if ($ctxId > 0 && ($ctxType === 'course' || $ctxType === 'workshop')) {
-                $db = Database::getInstance();
                 $db->query('UPDATE evaluations SET context_type = :ctype, context_id = :cid WHERE id = :eid');
                 $db->bind(':ctype', $ctxType);
                 $db->bind(':cid', $ctxId);
@@ -237,12 +358,14 @@ final class BulkEvaluationController extends Controller
                 (new \App\Models\ProgramParticipant())->markCompleted($ctxId, $employeeId, (float)($score ?? 0));
             }
 
+            $db->commit();
             $this->json([
                 'success'       => true,
                 'evaluation_id' => $evaluationId,
                 'message'       => 'تم حفظ التقييم بنجاح',
             ]);
         } catch (\Throwable $e) {
+            if ($db->getPdo()->inTransaction()) { $db->rollBack(); }
             $this->json(['error' => 'فشل الحفظ: ' . $e->getMessage()], 500);
         }
     }
@@ -269,9 +392,23 @@ final class BulkEvaluationController extends Controller
 
         $templateId = (int)($data['template_id'] ?? 0);
         $evalDate   = $data['evaluation_date'] ?? date('Y-m-d');
-        $evaluatorName  = $data['evaluator_name'] ?? '';
-        $evaluatorTitle = $data['evaluator_title'] ?? '';
+        $evaluatorName  = trim((string)($data['evaluator_name'] ?? ''));
+        $evaluatorTitle = trim((string)($data['evaluator_title'] ?? ''));
         $evaluations    = $data['evaluations'];
+
+        // DIR-UAT-FIXES-PHASE2/1.2: مقيّم مركزي — ربط اختياري أو نص حر، ولا 0.
+        $resolvedEvaluator = EvaluatorResolver::resolve(
+            (int)($data['evaluator_employee_id'] ?? 0),
+            $evaluatorName,
+            $evaluatorTitle
+        );
+        if ($resolvedEvaluator['error'] !== null) {
+            $this->json(['error' => $resolvedEvaluator['error']], 400);
+            return;
+        }
+        $evaluatorName  = $resolvedEvaluator['name'];
+        $evaluatorTitle = $resolvedEvaluator['title'];
+        $evaluatorEmployeeId = $resolvedEvaluator['employee_id'];
 
         if ($templateId < 1) {
             $this->json(['error' => 'قالب غير محدد'], 400);
@@ -290,6 +427,18 @@ final class BulkEvaluationController extends Controller
         // CD-041.5: سياق (دورة/ورشة)
         $bulkContextId   = (int)($data['context_id'] ?? 0);
         $bulkContextType = (string)($data['context_type'] ?? '');
+        // DIR-TEMPLATE-BUILDER-COMPREHENSIVE-FIX-V1.0/2.5: context required for course/workshop employee templates.
+        $db->query('SELECT target_type FROM form_templates WHERE id = :id');
+        $db->bind(':id', $templateId);
+        $tplRow = $db->fetch();
+        $tplTargetType = $tplRow ? (string)$tplRow->target_type : '';
+        $contextRequired = in_array($tplTargetType, ['employee_in_course', 'employee_in_workshop'], true);
+        $contextOk = !$contextRequired || ($bulkContextId > 0 && (
+            ($tplTargetType === 'employee_in_course' && $bulkContextType === 'course') ||
+            ($tplTargetType === 'employee_in_workshop' && $bulkContextType === 'workshop')
+        ));
+        // BUG-4 (hardening): descriptive templates need a valid overall grade per row.
+        $isDescriptiveTpl = $this->isDescriptiveTemplate($templateId);
 
         // CD-042: إزالة تكرار الموظف داخل الطلب نفسه
         $seenEmp = [];
@@ -319,10 +468,29 @@ final class BulkEvaluationController extends Controller
                     $errorItems[] = ['employee_id' => $employeeId, 'name' => $empName, 'message' => 'بيانات ناقصة (لا توجد نتائج للحفظ)'];
                     continue;
                 }
+                // DIR-TEMPLATE-BUILDER-COMPREHENSIVE-FIX-V1.0/2.5
+                if (!$contextOk) {
+                    $msg = ($tplTargetType === 'employee_in_workshop')
+                        ? 'يجب اختيار الورشة قبل الحفظ.'
+                        : 'يجب اختيار الدورة التدريبية قبل الحفظ.';
+                    $errors[] = "{$empName}: {$msg}";
+                    $errorItems[] = ['employee_id' => $employeeId, 'name' => $empName, 'message' => $msg];
+                    continue;
+                }
+
+                // BUG-4 (hardening): reject the row BEFORE any DB write when the
+                // descriptive overall grade is missing/invalid.
+                $perEmpGradeId = (int)($item['final_grade_id'] ?? 0);
+                if ($isDescriptiveTpl && !$this->hasValidDescriptiveGrade($results, $perEmpGradeId)) {
+                    $msg = 'التقييم الوصفي يتطلب تقديرًا عامًا صالحًا من سلم التقديرات النشط.';
+                    $errors[] = "{$empName}: {$msg}";
+                    $errorItems[] = ['employee_id' => $employeeId, 'name' => $empName, 'message' => $msg];
+                    continue;
+                }
 
                 // SAVEPOINT per employee (rollback جزئي)
                 $sp = 'sp_emp_' . $employeeId;
-                $db->query('SAVEPOINT ' . $sp);
+                $db->query('SAVEPOINT ' . $sp)->execute();
 
                 // CD-042: منع التكرار (context-aware)
                 $existingId = $evalModel->findExistingForEmployeeTemplateDate(
@@ -330,26 +498,29 @@ final class BulkEvaluationController extends Controller
                     $bulkContextId, $bulkContextType
                 );
                 if ($existingId) {
-                    $db->query('RELEASE SAVEPOINT ' . $sp);
+                    $db->query('RELEASE SAVEPOINT ' . $sp)->execute();
                     $skipped[] = ['employee_id' => $employeeId, 'name' => $empName, 'evaluation_id' => $existingId, 'date' => $evalDate];
                     $errors[] = "{$empName}: يوجد تقييم مسبق (#{$existingId}) بنفس القالب والتاريخ" . ($bulkContextId > 0 ? ' والبرنامج' : '');
                     continue;
                 }
 
                 try {
-                    $evaluationId = $this->createEvaluation($employeeId, $templateId, $evalDate, $evaluatorName, $evaluatorTitle);
-                    $this->saveResults($evaluationId, $results, $templateId);
-
-                    // CD-041: للقالب الوصفي — احترم final_grade_id لكل موظف
-                    // (saveResults يقرأ من $_POST في السابق، لكن bulkSave يستقبل JSON
-                    //  فلا $_POST — لذا نُحدّث التقدير يدويًا هنا)
+                    // v39: ملاحظة مستقلة لكل موظف داخل الدفعة
+                    $evaluatorNote = $this->cleanEvaluatorNote($item['evaluator_notes'] ?? '');
                     $perEmpGradeId = (int)($item['final_grade_id'] ?? 0);
-                    if ($perEmpGradeId > 0) {
+                    $evaluationId = $this->createEvaluation($employeeId, $templateId, $evalDate, $evaluatorName, $evaluatorTitle, $evaluatorNote, $evaluatorEmployeeId);
+                    $this->saveResults($evaluationId, $results, $templateId, $perEmpGradeId);
+
+                    // DIR-TEMPLATE-BUILDER-COMPREHENSIVE-FIX-V1.0/BUG-1/BUG-4:
+                    // للقالب الوصفي فقط — احترم final_grade_id لكل موظف.
+                    // saveResults يعالجها أيضًا؛ هذا يبقى كضمان إضافي للوصفـي.
+                    // المختلط = رقمي دائمًا (Phase 2.1) ولا يجب أن يفرض max_value للتقدير.
+                    if ($perEmpGradeId > 0 && $this->isDescriptiveTemplate($templateId)) {
                         $gs = (new \App\Models\GradingScale())->findActiveById($perEmpGradeId);
                         if ($gs) {
                             (new \App\Models\Evaluation())->updateScoreGradeAndStatus(
                                 $evaluationId,
-                                (float)$gs->max_value,        // final_score = max_value
+                                (float)$gs->max_value,        // final_score = max_value (descriptive only)
                                 $gs->grade_label,              // final_grade_label
                                 (float)$gs->numeric_value,
                                 'completed'
@@ -380,7 +551,7 @@ final class BulkEvaluationController extends Controller
                     $saved++;
                     $savedItems[] = ['employee_id' => $employeeId, 'name' => $empName, 'evaluation_id' => $evaluationId];
                 } catch (\PDOException $e) {
-                    $db->query('ROLLBACK TO SAVEPOINT ' . $sp);
+                    $db->query('ROLLBACK TO SAVEPOINT ' . $sp)->execute();
                     if (isset($e->errorInfo[1]) && (int)$e->errorInfo[1] === 1062) {
                         $exId = $evalModel->findExistingForEmployeeTemplateDate($employeeId, $templateId, $evalDate, $bulkContextId, $bulkContextType);
                         $skipped[] = ['employee_id' => $employeeId, 'name' => $empName, 'evaluation_id' => $exId, 'date' => $evalDate];
@@ -391,7 +562,7 @@ final class BulkEvaluationController extends Controller
                     $errorItems[] = ['employee_id' => $employeeId, 'name' => $empName, 'message' => $e->getMessage()];
                     continue;
                 } catch (\Throwable $e) {
-                    $db->query('ROLLBACK TO SAVEPOINT ' . $sp);
+                    $db->query('ROLLBACK TO SAVEPOINT ' . $sp)->execute();
                     $errors[] = "{$empName}: " . $e->getMessage();
                     $errorItems[] = ['employee_id' => $employeeId, 'name' => $empName, 'message' => $e->getMessage()];
                     continue;
@@ -419,7 +590,7 @@ final class BulkEvaluationController extends Controller
 
     // === Private helpers ===
 
-    private function createEvaluation(int $employeeId, int $templateId, string $date, string $evalName, string $evalTitle): int
+    private function createEvaluation(int $employeeId, int $templateId, string $date, string $evalName, string $evalTitle, ?string $evalNote = null, ?int $evaluatorEmployeeId = null): int
     {
         $db = Database::getInstance();
         $userId = (int)Auth::id();
@@ -429,9 +600,14 @@ final class BulkEvaluationController extends Controller
         $db->bind(':id', $userId);
         if (!$db->fetch()) $userId = 1;
 
-        // Get evaluator employee_id
-        $user = Auth::user();
-        $evaluatorEmpId = $user && !empty($user->employee_id) ? (int)$user->employee_id : null;
+        // DIR-UAT-FIXES-PHASE2/1.2: ربط اختياري — لا يُرسل 0 أبداً.
+        $resolvedEvaluator = EvaluatorResolver::resolve($evaluatorEmployeeId, $evalName, $evalTitle);
+        if ($resolvedEvaluator['error'] !== null) {
+            throw new \RuntimeException($resolvedEvaluator['error']);
+        }
+        $evalName = $resolvedEvaluator['name'];
+        $evalTitle = $resolvedEvaluator['title'];
+        $evaluatorEmpId = $resolvedEvaluator['employee_id'];
 
         // Get template target_type for evaluation_type
         $db->query('SELECT target_type FROM form_templates WHERE id = :id');
@@ -452,12 +628,12 @@ final class BulkEvaluationController extends Controller
         $db->query(
             'INSERT INTO evaluations
                 (template_id, status, evaluation_date, evaluation_type, evaluated_employee_id,
-                 evaluator_employee_id, evaluator_name, evaluator_title,
+                 evaluator_employee_id, evaluator_name, evaluator_title, notes,
                  employee_name, employee_code, branch_name, department_name, position_name,
                  entity_type, entity_id, created_by_user_id, created_at)
              VALUES
                 (:tpl, "draft", :date, :etype, :emp,
-                 :eval_emp, :eval_name, :eval_title,
+                 :eval_emp, :eval_name, :eval_title, :notes,
                  :emp_name, :emp_code, :branch, :dept, :pos,
                  "employee", :entity, :user, NOW())'
         );
@@ -469,8 +645,9 @@ final class BulkEvaluationController extends Controller
         $db->bind(':eval_emp', $evaluatorEmpId);
         $db->bind(':eval_name', $evalName);
         $db->bind(':eval_title', $evalTitle);
+        $db->bind(':notes', $evalNote);
         $db->bind(':emp_name', $emp->full_name);
-        $db->bind(':emp_code', $emp->emp_code);
+        $db->bind(':emp_code', $emp->emp_code ?? ''); // DIR-BULK-CREATE-FIX-V2.0: evaluations.employee_code NOT NULL
         $db->bind(':branch', $emp->branch_name ?? '');
         $db->bind(':dept', $emp->department_name ?? '');
         $db->bind(':pos', $emp->position_title ?? '');
@@ -480,7 +657,7 @@ final class BulkEvaluationController extends Controller
         return (int)$db->lastInsertId();
     }
 
-    private function saveResults(int $evaluationId, array $results, int $templateId): void
+    private function saveResults(int $evaluationId, array $results, int $templateId, int $finalGradeId = 0): void
     {
         $db = Database::getInstance();
         $evalModel = new Evaluation();
@@ -520,11 +697,25 @@ final class BulkEvaluationController extends Controller
                 $score = isset($data['score']) ? (float)$data['score'] : null;
                 if ($score !== null) {
                     $rawValue = (string)$score;
-                    // Normalize: percentage/grade use raw value; numeric scales to 0-100
-                    if ($type === 'numeric') {
-                        $max = (float)($section['max_value'] ?? 100);
-                        $min = (float)($section['min_value'] ?? 0);
-                        $normalizedScore = ($max > $min) ? ((($score - $min) / ($max - $min)) * 100) : $score;
+                    // CD-043 v40: تطابق Evaluation.php — numeric وpercentage يحترمان min/max،
+                    // وboolean يُخزَّن 100/0 (كان 1/0)، وgrade يبقى قيمته الخام.
+                    if ($type === 'numeric' || $type === 'percentage') {
+                        $maxRaw = $section['max_value'] ?? null;
+                        $minRaw = $section['min_value'] ?? null;
+                        $max = ($maxRaw === null || $maxRaw === '') ? 100.0 : (float)$maxRaw;
+                        $min = ($minRaw === null || $minRaw === '') ? 0.0 : (float)$minRaw;
+                        if ($max > $min) {
+                            // CD-043 v41: تقصّ الخام إلى النطاق قبل التخزين (مطابق Evaluation.php)
+                            if (is_numeric($data['score'] ?? null)) {
+                                $clamped = max($min, min($max, $score));
+                                if ($clamped !== $score) { $score = $clamped; $rawValue = (string)$clamped; }
+                            }
+                            $normalizedScore = (($score - $min) / ($max - $min)) * 100;
+                        } else {
+                            $normalizedScore = 0.0;
+                        }
+                    } elseif ($type === 'boolean') {
+                        $normalizedScore = ((float)$score === 1.0) ? 100.0 : 0.0;
                     } else {
                         $normalizedScore = $score;
                     }
@@ -568,6 +759,17 @@ final class BulkEvaluationController extends Controller
             if (!$gradeLabel) {
                 $gradeLabel = (string)($results['grade_label'] ?? $_POST['final_grade_label'] ?? '');
             }
+            // BUG-4: bulk per-item / form final_grade_id (not inside results)
+            if (!$gradeLabel) {
+                $fgid = $finalGradeId > 0 ? $finalGradeId : (int)($results['final_grade_id'] ?? $_POST['final_grade_id'] ?? 0);
+                if ($fgid > 0) {
+                    $gs = (new \App\Models\GradingScale())->findActiveById($fgid);
+                    if ($gs) {
+                        $gradeLabel = (string)$gs->grade_label;
+                        $gradeValue = (float)$gs->max_value;
+                    }
+                }
+            }
             if ($gradeLabel) {
                 // CD-026: تحويل التقدير إلى مقياس 0-100 (max_value) بدل 1-5 (numeric_value)
                 $scaleName = 'السلم الخماسي';
@@ -589,7 +791,11 @@ final class BulkEvaluationController extends Controller
                     }
                 }
             }
-            $evalModel->updateScoreGradeAndStatus($evaluationId, $gradeValue > 0 ? $gradeValue : null, $gradeLabel, $gradeValue, 'completed');
+            // BUG-4: descriptive requires a valid overall grade; never persist an invalid descriptive evaluation.
+            if (!$gradeLabel || $gradeValue <= 0) {
+                throw new \RuntimeException('التقييم الوصفي يتطلب تقديرًا عامًا صالحًا من سلم التقديرات النشط.');
+            }
+            $evalModel->updateScoreGradeAndStatus($evaluationId, $gradeValue, $gradeLabel, $gradeValue, 'completed');
         }
     }
 
@@ -613,12 +819,65 @@ final class BulkEvaluationController extends Controller
         }
     }
 
+    /** v39: تنظيف «ملاحظة ورأي المقيم» — حد 4000 حرف، وnull عند الفراغ. */
+    private function cleanEvaluatorNote($value): ?string
+    {
+        $value = trim((string)$value);
+        return $value === '' ? null : mb_substr($value, 0, 4000, 'UTF-8');
+    }
+
     private function isDescriptiveTemplate(int $templateId): bool
     {
         $db = Database::getInstance();
         $db->query('SELECT evaluation_mode FROM form_templates WHERE id = :id');
         $db->bind(':id', $templateId);
         $tpl = $db->fetch();
-        return $tpl && ($tpl->evaluation_mode === 'descriptive' || $tpl->evaluation_mode === 'mixed');
+        // DIR-TEMPLATE-BUILDER-COMPREHENSIVE-FIX-V1.0/BUG-1: mixed = numeric always.
+        return $tpl && (($tpl->evaluation_mode ?? 'general') === 'descriptive');
+    }
+
+    /**
+     * BUG-4 (hardening): true only when a descriptive evaluation carries a valid
+     * overall grade (active grading-scale id or a known grade label).
+     */
+    private function hasValidDescriptiveGrade(array $results, int $finalGradeId = 0): bool
+    {
+        $gsModel = new \App\Models\GradingScale();
+
+        $candidateId = $finalGradeId > 0
+            ? $finalGradeId
+            : (int)($results['final_grade_id'] ?? $_POST['final_grade_id'] ?? 0);
+        if ($candidateId > 0 && $gsModel->findActiveById($candidateId)) {
+            return true;
+        }
+
+        $labels = [];
+        if (!empty($results['grade_label'])) {
+            $labels[] = (string)$results['grade_label'];
+        }
+        foreach ($results as $value) {
+            if (is_array($value) && !empty($value['grade_label'])) {
+                $labels[] = (string)$value['grade_label'];
+            }
+        }
+        $fallback = (string)($_POST['final_grade_label'] ?? '');
+        if ($fallback !== '') {
+            $labels[] = $fallback;
+        }
+        if (empty($labels)) {
+            return false;
+        }
+
+        foreach ($gsModel->getActive() as $grade) {
+            if ((float)$grade->max_value <= 0) {
+                continue;
+            }
+            foreach ($labels as $label) {
+                if ((string)$grade->grade_label === $label) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 }

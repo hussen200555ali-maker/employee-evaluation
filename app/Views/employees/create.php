@@ -26,7 +26,7 @@
 
 
 
-.eval-section{display:none;}
+.eval-section{display:none;overflow:visible;}
 
 @media(max-width:700px){.hero-row{flex-direction:column;align-items:flex-start;}}
 </style>
@@ -165,12 +165,32 @@
                         <small id="hijri-date-display-employee" class="d-block mt-1" style="color:var(--brand);font-weight:700;font-size:12px;"><?php $hijri_today = convertToHijri(date('Y-m-d')); echo $hijri_today ? 'الموافق: '.$hijri_today->full_date : '' ?></small>
                     </div>
                     <div class="col-md-3">
-                        <div class="field-group">
+                        <div class="field-group ts-field">
                             <label>قالب التقييم</label>
                             <i class="fas fa-clipboard-list field-icon"></i>
-                            <select id="template_id" name="template_id" disabled>
-                                <option value="">اختر المنصب أولاً...</option>
-                            </select>
+                            <input type="hidden" id="template_id" name="template_id" value="">
+
+                            <div id="template-picker-container" class="ts-picker" data-ready="0">
+                                <button type="button" id="template-picker-trigger" class="ts-trigger" disabled aria-haspopup="listbox" aria-expanded="false">
+                                    <span id="template-picker-value">اختر المنصب أولاً...</span>
+                                    <i class="fas fa-chevron-down"></i>
+                                </button>
+
+                                <div id="template-picker-panel" class="ts-panel" hidden>
+                                    <div class="ts-search-wrap">
+                                        <i class="fas fa-search"></i>
+                                        <input type="text" id="template-picker-search" class="ts-search" placeholder="ابحث باسم القالب..." autocomplete="off" aria-label="ابحث باسم القالب">
+                                    </div>
+                                    <div class="ts-sort" role="group" aria-label="ترتيب القوالب">
+                                        <button type="button" class="ts-sort-btn is-active" data-sort="alpha">أبجدي</button>
+                                        <button type="button" class="ts-sort-btn" data-sort="newest">الأحدث</button>
+                                        <button type="button" class="ts-sort-btn" data-sort="popular">الأكثر استخداماً</button>
+                                    </div>
+                                    <div id="template-picker-list" class="ts-list" role="listbox" aria-label="قوالب التقييم"></div>
+                                    <div id="template-picker-empty" class="ts-empty" hidden>لا توجد قوالب مطابقة.</div>
+                                </div>
+                                <div id="template-picker-error" class="ts-error" hidden>يرجى اختيار قالب التقييم.</div>
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -178,7 +198,9 @@
         </div>
 
         <!-- زر مخفي لإرسال حفظ+تقييم عبر JS -->
-        <button type="submit" id="submit-and-evaluate" name="action" value="save_and_evaluate" style="display:none"></button>
+        <button type="submit" id="submit-and-evaluate" name="action" value="save_and_evaluate" style="display:none">
+            <i class="fas fa-save"></i> تأكيد الحفظ وبدء التقييم
+        </button>
 
         <!-- أزرار الإجراءات -->
         <div class="d-flex flex-wrap gap-2 justify-content-center mt-4">
@@ -194,6 +216,28 @@
         </div>
     </form>
 
+<!-- CD-043-PHASE1-TEMPLATE-PICKER — الأصول محمّلة في هذه الشاشة فقط -->
+<link rel="stylesheet" href="<?= APP_URL ?>/public/css/template-picker.css?v=1.0">
+<script type="application/json" id="template-picker-data"><?= json_encode($templatePickerData ?? [], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?></script>
+<script src="<?= APP_URL ?>/public/js/template-picker.js?v=1.0"></script>
+<script>
+(function(){
+  function boot(){
+    var root=document.getElementById('template-picker-container');
+    if(!root||!window.TemplatePicker) return;
+    var node=document.getElementById('template-picker-data');
+    var data=[];
+    try{ data=JSON.parse(node&&node.textContent?node.textContent:'[]'); }catch(error){ data=[]; }
+    window.TemplatePicker.init({
+      root:root,
+      hiddenInput:document.getElementById('template_id'),
+      positionSelect:document.getElementById('position_id'),
+      data:data
+    });
+  }
+  if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',boot); else boot();
+})();
+</script>
 <script>
 document.addEventListener('DOMContentLoaded', function(){
     const inp=document.getElementById('evaluation_date'), out=document.getElementById('hijri-date-display-employee');

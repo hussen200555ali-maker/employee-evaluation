@@ -27,11 +27,16 @@ $router->post('logout', 'App\Controllers\AuthController@logout');
 $router->get('change-password', 'App\Controllers\AuthController@showChangePassword');
 $router->post('change-password', 'App\Controllers\AuthController@changePassword');
 $router->get('dashboard', 'App\Controllers\DashboardController@index');
+// PROFILE-V1.0 — صفحة «حسابي» للعرض فقط (بلا POST لتحديث الملف الشخصي).
+$router->get('profile', 'App\Controllers\ProfileController@show');
 
 // --- بند 15: الإشعارات (شاشة + تعليم كمقروء المفرد/الكل عبر POST محمي CSRF) ---
 $router->get('notifications', 'App\Controllers\NotificationController@index');
 $router->post('notifications/read/:id', 'App\Controllers\NotificationController@markRead');
 $router->post('notifications/read-all', 'App\Controllers\NotificationController@markAllRead');
+$router->post('notifications/delete/:id', 'App\Controllers\NotificationController@destroy');
+$router->post('notifications/clear-read', 'App\Controllers\NotificationController@clearRead');
+$router->post('notifications/clear-all', 'App\Controllers\NotificationController@clearAll');
 
 /*
 |==========================================================================
@@ -104,6 +109,7 @@ $router->post('grading-scales', 'App\Controllers\GradingScaleController@store');
 $router->post('grading-scales/delete', 'App\Controllers\GradingScaleController@destroy');
 $router->get('reports/create', 'App\Controllers\ReportsController@create');
 $router->get('reports/archive', 'App\Controllers\ReportsController@archive');
+$router->get('reports/archive/employee/:id', 'App\Controllers\ReportsController@archiveEmployee');
 $router->post('reports/generate', 'App\Controllers\ReportsController@generate');
 $router->get('reports/print/:id', 'App\Controllers\ReportsController@printOnly');
 $router->get('reports/export/:id/:format', 'App\Controllers\ReportsController@export');
@@ -118,6 +124,7 @@ $router->get('reports/export/:id/:format', 'App\Controllers\ReportsController@ex
 // هذه المسارات تتعامل مع القوالب ككيانات، وتوجه إلى TemplateController.
 $router->get('templates', 'App\Controllers\TemplateController@index');
 $router->post('templates/delete', 'App\Controllers\TemplateController@destroy');
+$router->post('templates/duplicate', 'App\Controllers\TemplateController@duplicate');
 
 // --- 5.2: باني النماذج (تصميم وإنشاء وتعديل) ---
 // كل ما يتعلق بواجهة الباني يتم توجيهه إلى BuilderController.
@@ -154,9 +161,11 @@ $router->get('api/training-programs/list/:type', 'App\Controllers\ApiController@
 $router->get('api/positions', 'App\Controllers\ApiController@positions');
 $router->get('api/evaluations/exists', 'App\Controllers\ApiController@evaluationExists');
 
-// CD-034: ما زال مؤرشفًا (خارج نطاق CD-037) — Excel + الوحدات + المرن + الجدولة
-/*
+// CD-043: إعادة تفعيل مسارات Excel (كانت معطّلة منذ CD-037)
 $router->get('evaluations/excel/import', 'App\Controllers\EvaluationExcelController@importForm');
+$router->get('evaluations/excel/export', 'App\Controllers\EvaluationExcelController@exportForm');
+$router->get('evaluations/excel/export/count', 'App\\Controllers\\EvaluationExcelController@exportCount');
+$router->get('evaluations/excel/export/download', 'App\Controllers\EvaluationExcelController@downloadExport');
 $router->get('evaluations/excel/template', 'App\Controllers\EvaluationExcelController@downloadTemplate');
 $router->get('evaluations/excel/template/:id', 'App\Controllers\EvaluationExcelController@downloadTemplate');
 $router->post('evaluations/excel/preview', 'App\Controllers\EvaluationExcelController@preview');
@@ -165,6 +174,8 @@ $router->get('evaluations/excel/training-template', 'App\Controllers\EvaluationE
 $router->get('api/training-templates', 'App\Controllers\EvaluationExcelController@getTrainingTemplates');
 $router->get('api/training-list', 'App\Controllers\EvaluationExcelController@getTrainingList');
 
+/*
+// CD-034: ما زال مؤرشفًا (خارج نطاق CD-043) — الوحدات + المرن + الجدولة
 // --- 5.5: تقييم الوحدات (المرحلة 1) ---
 $router->get('units/evaluations/create', 'App\Controllers\UnitEvaluationController@create');
 $router->post('units/evaluations/store', 'App\Controllers\UnitEvaluationController@store');
@@ -333,11 +344,11 @@ $router->get('api/to-hijri', 'App\Controllers\ApiController@toHijri');
 
 /*
 |==========================================================================
-| إعدادات التصنيف الديناميكي
+| إعدادات التصنيف الديناميكي — مؤرشفة: GET للتوجيه فقط، POST معطل
 |==========================================================================
 */
-$router->get('settings/rating', 'App\Controllers\SettingsController@rating');
-$router->post('settings/rating/save', 'App\Controllers\SettingsController@saveRating');
+$router->get('settings/rating', 'App\Controllers\SettingsController@rating'); // مؤرشف: يعيد التوجيه إلى /grading-scales
+// أُرشفت: $router->post('settings/rating/save', 'App\Controllers\SettingsController@saveRating');
 
 /*
 |==========================================================================

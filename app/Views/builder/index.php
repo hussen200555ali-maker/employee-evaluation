@@ -106,28 +106,33 @@ require_once APP_ROOT . '/app/Views/layouts/header-builder.php';
                     <div class="col-md-3">
 <!-- CD-026.2 UI active — skill في القائمة المنسدلة -->
                         <div class="form-floating">
-                            <?php $tt = $template['target_type'] ?? 'employee'; ?>
+                            <?php
+                            $tt = $template['target_type'] ?? 'employee';
+                            $tpApprovedTypes = [
+                                'employee' => 'موظف فردي عام',
+                                'employee_in_course' => 'موظف داخل دورة',
+                                'employee_in_workshop' => 'موظف داخل ورشة',
+                                'skill' => 'تقييم مهاري (skill)',
+                            ];
+                            ?>
                             <select class="form-select" id="target_type" name="target_type">
-                                <option value="employee" <?= $tt==='employee'?'selected':'' ?>>موظف فردي عام</option>
-                                <option value="employee_in_course" <?= $tt==='employee_in_course'?'selected':'' ?>>موظف داخل دورة</option>
-                                <option value="employee_in_workshop" <?= $tt==='employee_in_workshop'?'selected':'' ?>>موظف داخل ورشة</option>
-                                <option value="course" <?= $tt==='course'?'selected':'' ?>>دورة ككيان</option>
-                                <option value="workshop" <?= $tt==='workshop'?'selected':'' ?>>ورشة ككيان</option>
-                                <option value="unit" <?= $tt==='unit'?'selected':'' ?>>وحدة تنظيمية</option>
-                                <option value="admin" <?= $tt==='admin'?'selected':'' ?>>إداري/تنظيمي</option>
-                                <option value="skill" <?= $tt==='skill'?'selected':'' ?>>تقييم مهاري (skill)</option>
+                                <?php foreach ($tpApprovedTypes as $tpTypeValue => $tpTypeLabel): ?>
+                                    <option value="<?= htmlspecialchars($tpTypeValue, ENT_QUOTES) ?>" <?= $tt === $tpTypeValue ? 'selected' : '' ?>><?= htmlspecialchars($tpTypeLabel, ENT_QUOTES) ?></option>
+                                <?php endforeach; ?>
+                                <?php if (!isset($tpApprovedTypes[$tt])): ?>
+                                    <option value="<?= htmlspecialchars((string)$tt, ENT_QUOTES) ?>" selected><?= htmlspecialchars((string)$tt, ENT_QUOTES) ?> (نوع قديم - خارج النطاق)</option>
+                                <?php endif; ?>
                             </select>
-                            <label for="target_type">نوع القالب (8 أنواع)</label>
+                            <label for="target_type">نوع القالب (4 أنواع معتمدة)</label>
                         </div>
                     </div>
                     <div class="col-md-2">
                         <div class="form-floating">
-                            <?php $mode = $template['evaluation_mode'] ?? 'numeric'; ?>
-                            <select class="form-select" id="evaluation_mode" name="evaluation_mode">
-                                <option value="numeric" <?= $mode === 'numeric' ? 'selected' : '' ?>>عددي</option>
-                                <option value="descriptive" <?= $mode === 'descriptive' ? 'selected' : '' ?>>وصفي</option>
-                                <option value="mixed" <?= $mode === 'mixed' ? 'selected' : '' ?>>مختلط</option>
-                            </select>
+                            <?php $mode = $template['evaluation_mode'] ?? 'general'; if ($mode === 'numeric' || $mode === 'mixed') $mode = 'general'; ?>
+                        <select class="form-select" id="evaluation_mode" name="evaluation_mode">
+                            <option value="general" <?= $mode === 'general' ? 'selected' : '' ?>>عام</option>
+                            <option value="descriptive" <?= $mode === 'descriptive' ? 'selected' : '' ?>>وصفي</option>
+                        </select>
                             <label for="evaluation_mode">نمط التقييم</label>
                         </div>
                     </div>
@@ -185,6 +190,13 @@ require_once APP_ROOT . '/app/Views/layouts/header-builder.php';
             </form>
         </div>
         
+        <!-- DIR-TEMPLATES-UI-REDESIGN-V1.1: callout موحّد بدل alert() — بلا تغيير في منطق التحقق -->
+        <div class="tp-callout" id="tpBuilderCallout" role="alert">
+            <i class="fas fa-circle-exclamation"></i>
+            <span class="tp-callout__text" id="tpBuilderCalloutText"></span>
+            <button type="button" class="tp-callout__close" id="tpBuilderCalloutClose" aria-label="إخفاء">&times;</button>
+        </div>
+
         <div class="row g-3 align-items-center mt-1 p-3 bg-light border-top border-bottom">
             <div class="col-md-4">
                 <div class="form-check form-switch">
@@ -230,6 +242,83 @@ require_once APP_ROOT . '/app/Views/layouts/header-builder.php';
     const initialFormStructure = <?php echo $formStructureJson; ?>;
     // CD-023: أسماء السلالم النشطة (لخصائص "التقدير العام")
     const gradingScaleNames = <?php echo json_encode($gradingScaleNames ?? []); ?>;
+</script>
+
+<script>
+/* DIR-TEMPLATES-UI-REDESIGN-V1.1 — تحسينات عرض فقط:
+   بطاقات قابلة للطي + شريط وزن لكل معيار + callout بدل alert().
+   لا يلمس builder.js ولا أي معرّف أو class أو حقل مخفي أصلي. */
+(function () {
+    'use strict';
+    var host = document.getElementById('form-structure-container');
+
+    function pctFromBadge(badge) {
+        var raw = String(badge ? badge.textContent : '').replace(/[^\d.,]/g, '').replace(',', '.');
+        var value = parseFloat(raw);
+        return isNaN(value) ? 0 : value;
+    }
+
+    function decorateCriterion(wrapper) {
+        var header = wrapper.querySelector(':scope > .criterion-header');
+        if (!header) { return; }
+
+        if (!header.querySelector(':scope > .tp-fold')) {
+            var fold = document.createElement('button');
+            fold.type = 'button';
+            fold.className = 'tp-fold';
+            fold.title = 'طي / توسيع المعيار';
+            fold.setAttribute('aria-label', 'طي أو توسيع المعيار');
+            fold.innerHTML = '<i class="fas fa-chevron-up"></i>';
+            fold.addEventListener('click', function (e) {
+                e.stopPropagation();
+                var collapsed = wrapper.classList.toggle('tp-collapsed');
+                fold.innerHTML = collapsed ? '<i class="fas fa-chevron-down"></i>' : '<i class="fas fa-chevron-up"></i>';
+            });
+            header.appendChild(fold);
+        }
+
+        if (!header.querySelector(':scope > .tp-weightbar')) {
+            var badge = header.querySelector('.weight-badge');
+            var value = pctFromBadge(badge);
+            var bar = document.createElement('div');
+            bar.className = 'tp-weightbar' + (value > 0 && Math.abs(value - 100) > 0.01 ? ' is-invalid' : '');
+            bar.style.setProperty('--tp-fill', Math.max(0, Math.min(100, value)) + '%');
+            bar.innerHTML = '<i></i>';
+            bar.title = 'مجموع أوزان الأقسام المرجَّحة: ' + value.toFixed(2) + '%';
+            header.appendChild(bar);
+        }
+    }
+
+    function decorateAll() {
+        if (!host) { return; }
+        Array.prototype.forEach.call(host.querySelectorAll('.criterion-wrapper'), decorateCriterion);
+    }
+
+    if (host) {
+        decorateAll();
+        if (typeof MutationObserver !== 'undefined') {
+            new MutationObserver(decorateAll).observe(host, { childList: true, subtree: true });
+        }
+    }
+
+    var box = document.getElementById('tpBuilderCallout');
+    var text = document.getElementById('tpBuilderCalloutText');
+    var close = document.getElementById('tpBuilderCalloutClose');
+
+    function showCallout(message) {
+        if (!box || !text) { return; }
+        text.textContent = String(message == null ? '' : message);
+        box.classList.add('is-visible');
+    }
+    function hideCallout() {
+        if (box) { box.classList.remove('is-visible'); }
+    }
+    if (close) { close.addEventListener('click', hideCallout); }
+
+    // رسائل التحقق من builder.js تظهر كـ callout داخل الصفحة
+    // مع الإبقاء على شرط التحقق ومنع الحفظ كما هو تماماً.
+    window.alert = showCallout;
+})();
 </script>
 
 <?php 

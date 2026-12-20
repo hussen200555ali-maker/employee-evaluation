@@ -75,5 +75,47 @@ public function destroy() {
 
     $this->redirect('/templates');
 }
+
+    /**
+     * DIR-TEMPLATE-BUILDER-COMPREHENSIVE-FIX-V1.0/1.5
+     * نسخ قالب مع كامل هيكله. النسخة تكون معطلة افتراضيًا.
+     */
+    public function duplicate() {
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+            Flash::set('طلب غير مصرح به.', 'danger');
+            $this->redirect('/templates');
+        }
+
+        Auth::enforce('templates.manage');
+        if (!Auth::validateCsrfToken($_POST['_token'] ?? $_POST['csrf_token'] ?? null)) {
+            Flash::set('رمز الحماية غير صالح أو منتهي. يرجى تحديث الصفحة والمحاولة مرة أخرى.', 'danger');
+            $this->redirect('/templates');
+        }
+
+        $id = (int)($_POST['template_id'] ?? $_POST['id'] ?? 0);
+        if ($id <= 0) {
+            Flash::set('لم يتم تحديد معرّف القالب للنسخ.', 'warning');
+            $this->redirect('/templates');
+        }
+
+        $templateModel = new Template();
+        $source = $templateModel->findById($id);
+        if (!$source) {
+            Flash::set('القالب المطلوب غير موجود.', 'danger');
+            $this->redirect('/templates');
+        }
+
+        $newName = trim((string)($source->template_name ?? 'قالب')) . ' - نسخة';
+        $newId = $templateModel->duplicateTemplate($id, (int)Auth::id(), $newName, 0);
+        if ($newId) {
+            Audit::log('TEMPLATE_DUPLICATE', (int)$newId, 'form_templates', ['source_template_id' => $id]);
+            Flash::set('تم إنشاء نسخة جديدة من القالب باسم "' . htmlspecialchars($newName, ENT_QUOTES, 'UTF-8') . '". النسخة معطلة افتراضيًا ويمكنك مراجعتها وتعديلها قبل التفعيل.', 'success');
+            $this->redirect('/builder/edit/' . (int)$newId);
+            return;
+        }
+
+        Flash::set('تعذر نسخ القالب. حاول مرة أخرى.', 'danger');
+        $this->redirect('/templates');
+    }
 }
 

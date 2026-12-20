@@ -8,6 +8,22 @@ use PDO;
 
 class Template extends Model {
 
+    /**
+     * Normalize evaluation_mode to the canonical set (descriptive|general).
+     * Legacy values numeric/mixed are mapped to general.
+     */
+    private function normalizeEvaluationMode($mode): string
+    {
+        $mode = (string)($mode ?? 'general');
+        if ($mode === 'numeric' || $mode === 'mixed') {
+            return 'general';
+        }
+        if ($mode === 'descriptive' || $mode === 'general') {
+            return $mode;
+        }
+        return 'general';
+    }
+
     // ... (دالة getAll() ودالة getTemplateWithStructure() تبقى كما هي) ...
     public function getAll() {
         $sql = "SELECT 
@@ -97,7 +113,7 @@ public function getTemplateWithStructure($id) {
         $this->db->bind(':desc', $templateData['template_description']);
         $this->db->bind(':pos_id', $templateData['target_position_id']);
         $this->db->bind(':ttype', $templateData['target_type'] ?? 'employee');
-        $this->db->bind(':evaluation_mode', $templateData['evaluation_mode'] ?? 'numeric');
+        $this->db->bind(':evaluation_mode', $this->normalizeEvaluationMode($templateData['evaluation_mode'] ?? 'general'));
         $this->db->bind(':evaluation_frequency', $templateData['evaluation_frequency'] ?? 'yearly');
         $this->db->bind(':tent', $templateData['target_entity_id'] ?? null);
         $this->db->bind(':uscope', $templateData['unit_scope'] ?? null);
@@ -206,7 +222,7 @@ public function getTemplateWithStructure($id) {
             $this->db->bind(':desc', $templateData['template_description']);
             $this->db->bind(':pos_id', $templateData['target_position_id']);
             $this->db->bind(':ttype', $templateData['target_type'] ?? 'employee');
-            $this->db->bind(':evaluation_mode', $templateData['evaluation_mode'] ?? 'numeric');
+            $this->db->bind(':evaluation_mode', $this->normalizeEvaluationMode($templateData['evaluation_mode'] ?? 'general'));
             $this->db->bind(':evaluation_frequency', $templateData['evaluation_frequency'] ?? 'yearly');
             $this->db->bind(':tent', $templateData['target_entity_id'] ?? null);
             $this->db->bind(':uscope', $templateData['unit_scope'] ?? null);
@@ -312,13 +328,17 @@ public function getTemplateWithStructure($id) {
             $criterion = [
                 'name'        => urldecode($c_data['name']),
                 'description' => urldecode($c_data['description']),
-                'weight'      => (float)($c_data['weight']),
+                'weight'      => round((float)($c_data['weight'] ?? 0), 2),
                 'sections'    => []
             ];
 
             if (isset($c_data['sections']) && is_array($c_data['sections'])) {
                 foreach ($c_data['sections'] as $s_data) {
                     $type = $s_data['type'] ?? 'percentage';
+                    // DIR-UAT-FIXES-PHASE2/2.2: توحيد النوع النصي — أي 'text' قادم يُطبَّع ويُحفظ كـ 'textarea'.
+                    if ($type === 'text') {
+                        $type = 'textarea';
+                    }
                     // CD-023: للأقسام النصية والتقدير العام، نخزّن الخصائص الإضافية
                     // داخل evaluation_options (JSON) لأنها لا تملك أعمدة مخصصة.
                     $options = json_decode(urldecode($s_data['options'] ?? '[]'), true) ?: [];
@@ -336,7 +356,7 @@ public function getTemplateWithStructure($id) {
                         'name'             => urldecode($s_data['name']),
                         'description'      => urldecode($s_data['description']),
                         'type'             => $type,
-                        'weight'           => (float)($s_data['weight']),
+                        'weight'           => round((float)($s_data['weight'] ?? 0), 2),
                         'min_value'        => $s_data['min_value'] ?: null,
                         'max_value'        => $s_data['max_value'] ?: null,
                         'options'          => $options,
@@ -372,6 +392,22 @@ public function getTemplateWithStructure($id) {
         $sql = "SELECT id, template_name, target_type FROM form_templates WHERE is_active = 1 AND target_type = :type ORDER BY template_name ASC";
         $this->db->query($sql);
         $this->db->bind(':type', $targetType);
+        return $this->db->fetchAll();
+    }
+
+    /**
+     * CD-043-PHASE1-TEMPLATE-PICKER — قراءة فقط لبيانات وصفية لقوالب تقييم الموظفين النشطة.
+     * الأنواع الأربعة المعتمدة فقط: employee, employee_in_course, employee_in_workshop, skill.
+     * تُغذّي المكوّن القابل للبحث في employees/create دون تعديل الـ API الحالي.
+     */
+    public function getActiveEmployeeTemplatesForPicker() {
+        $sql = "SELECT t.id, t.template_name, t.target_type, t.evaluation_mode,
+                       t.target_position_id, t.created_at,
+                       (SELECT COUNT(*) FROM evaluations e WHERE e.template_id = t.id) AS usage_count
+                FROM form_templates t
+                WHERE t.is_active = 1 AND t.target_type IN ('employee','employee_in_course','employee_in_workshop','skill')
+                ORDER BY t.template_name ASC";
+        $this->db->query($sql);
         return $this->db->fetchAll();
     }
 
@@ -431,6 +467,82 @@ public function getTemplateWithStructure($id) {
         }
         return $this->findByScope($targetType, $unitScope);
     }
-// ...
+
+    /**
+     * DIR-TEMPLATE-BUILDER-COMPREHENSIVE-FIX-V1.0/1.5,1.6:
+     * نسخ قالب مع كامل هيكله (معايير/أقسام) إلى قالب جديد.
+     * النسخة تكون معطلة افتراضيًا (is_active=0) ما لم يُحدد خلاف ذلك.
+     */
+    public function duplicateTemplate(int $sourceTemplateId, int $userId, ?string $newName = null, int $isActive = 0) {
+        $source = $this->getTemplateWithStructure($sourceTemplateId);
+        if (!$source) {
+            return false;
+        }
+
+        $templateName = $newName !== null && trim($newName) !== ''
+            ? trim($newName)
+            : trim((string)($source['template_name'] ?? 'قالب')) . ' - نسخة';
+
+        $templateData = [
+            'template_name'        => $templateName,
+            'template_description' => (string)($source['template_description'] ?? ''),
+            'target_position_id'   => !empty($source['target_position_id']) ? (int)$source['target_position_id'] : null,
+            'target_type'          => (string)($source['target_type'] ?? 'employee'),
+            'evaluation_mode'      => $this->normalizeEvaluationMode($source['evaluation_mode'] ?? 'general'),
+            'evaluation_frequency' => (string)($source['evaluation_frequency'] ?? 'yearly'),
+            'target_entity_id'     => !empty($source['target_entity_id']) ? (int)$source['target_entity_id'] : null,
+            'unit_scope'           => $source['unit_scope'] ?? null,
+            'is_active'            => $isActive ? 1 : 0,
+            'user_id'              => $userId,
+        ];
+
+        $criteriaStructure = [];
+        foreach (($source['criteria'] ?? []) as $criterion) {
+            $sections = [];
+            foreach (($criterion['sections'] ?? []) as $section) {
+                $optionsRaw = $section['evaluation_options'] ?? [];
+                if (is_string($optionsRaw)) {
+                    $decoded = json_decode($optionsRaw, true);
+                    $optionsRaw = is_array($decoded) ? $decoded : [];
+                } elseif (!is_array($optionsRaw)) {
+                    $optionsRaw = [];
+                }
+
+                $formulaConfig = $section['formula_config'] ?? null;
+                if (is_string($formulaConfig) && $formulaConfig !== '') {
+                    $decodedFormula = json_decode($formulaConfig, true);
+                    $formulaConfig = is_array($decodedFormula) ? $decodedFormula : null;
+                } elseif (!is_array($formulaConfig)) {
+                    $formulaConfig = null;
+                }
+
+                $sections[] = [
+                    'name'              => (string)($section['section_name'] ?? ''),
+                    'description'       => (string)($section['section_description'] ?? ''),
+                    'type'              => (string)($section['evaluation_type'] ?? 'percentage'),
+                    'weight'            => (float)($section['section_weight'] ?? 0),
+                    'min_value'         => $section['min_value'] ?? null,
+                    'max_value'         => $section['max_value'] ?? null,
+                    'options'           => $optionsRaw,
+                    'allow_notes'       => (int)($section['allow_notes'] ?? 1),
+                    'notes_required'    => (int)($section['notes_required'] ?? 0),
+                    'notes_placeholder' => (string)($section['notes_placeholder'] ?? 'اكتب ملاحظاتك هنا...'),
+                    'formula'           => (string)($formulaConfig['formula'] ?? ''),
+                    'formula_display'   => (string)($formulaConfig['display'] ?? ''),
+                    'readonly'          => !empty($formulaConfig['readonly']) ? 1 : 0,
+                    'auto_source'       => $formulaConfig['auto_source'] ?? null,
+                ];
+            }
+
+            $criteriaStructure[] = [
+                'name'        => (string)($criterion['criterion_name'] ?? ''),
+                'description' => (string)($criterion['criterion_description'] ?? ''),
+                'weight'      => (float)($criterion['criterion_weight'] ?? 0),
+                'sections'    => $sections,
+            ];
+        }
+
+        return $this->createTemplateWithStructure($templateData, $criteriaStructure);
+    }
 
 }

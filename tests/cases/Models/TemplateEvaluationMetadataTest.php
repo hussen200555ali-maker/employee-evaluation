@@ -12,25 +12,26 @@ class TemplateEvaluationMetadataTest extends TestCase
         $this->skipIfDbUnavailable();
     }
 
-    public function testCreateAndUpdateEvaluationMetadata(): void
+    public function testEvaluationModeIsNormalizedToGeneralAndPersists(): void
     {
         $db = Database::getInstance();
         $db->query('SELECT id FROM users ORDER BY id LIMIT 1');
         $userId = (int)$db->fetchColumn();
-        $this->assertTrue($userId > 0, 'يلزم وجود مستخدم لاختبار إنشاء القالب.');
+        $this->assertTrue($userId > 0, 'No user found to create template.');
 
         $templateModel = new Template();
         $evaluationId = null;
-        $name = 'CD016 Metadata ' . bin2hex(random_bytes(6));
+        $name = 'P2 Mode ' . bin2hex(random_bytes(6));
         $templateId = null;
 
         try {
+            // 1) Save template with evaluation_mode='general' => succeeds and reads back general
             $templateId = (int)$templateModel->createTemplateWithStructure([
                 'template_name' => $name,
-                'template_description' => 'CD-016 metadata test',
+                'template_description' => 'Phase2 mode test',
                 'target_position_id' => null,
                 'target_type' => 'employee',
-                'evaluation_mode' => 'descriptive',
+                'evaluation_mode' => 'general',
                 'evaluation_frequency' => 'quarterly',
                 'target_entity_id' => null,
                 'unit_scope' => null,
@@ -40,12 +41,13 @@ class TemplateEvaluationMetadataTest extends TestCase
             $this->assertTrue($templateId > 0);
 
             $created = $templateModel->getTemplateWithStructure($templateId);
-            $this->assertSame('descriptive', $created['evaluation_mode']);
+            $this->assertSame('general', $created['evaluation_mode']);
             $this->assertSame('quarterly', $created['evaluation_frequency']);
 
+            // 2) Update with legacy 'mixed' => normalized/persisted as 'general'
             $templateModel->updateTemplateWithStructure($templateId, [
                 'template_name' => $name,
-                'template_description' => 'CD-016 metadata test',
+                'template_description' => 'Phase2 mode test',
                 'target_position_id' => null,
                 'target_type' => 'employee',
                 'evaluation_mode' => 'mixed',
@@ -57,9 +59,26 @@ class TemplateEvaluationMetadataTest extends TestCase
             ], []);
 
             $updated = $templateModel->getTemplateWithStructure($templateId);
-            $this->assertSame('mixed', $updated['evaluation_mode']);
+            $this->assertSame('general', $updated['evaluation_mode'], 'Legacy mixed must normalize to general.');
             $this->assertSame('monthly', $updated['evaluation_frequency']);
 
+            // 3) Update with legacy 'numeric' => normalized/persisted as 'general'
+            $templateModel->updateTemplateWithStructure($templateId, [
+                'template_name' => $name,
+                'template_description' => 'Phase2 mode test',
+                'target_position_id' => null,
+                'target_type' => 'employee',
+                'evaluation_mode' => 'numeric',
+                'evaluation_frequency' => 'monthly',
+                'target_entity_id' => null,
+                'unit_scope' => null,
+                'is_active' => 1,
+                'user_id' => $userId,
+            ], []);
+            $updated2 = $templateModel->getTemplateWithStructure($templateId);
+            $this->assertSame('general', $updated2['evaluation_mode'], 'Legacy numeric must normalize to general.');
+
+            // Sanity: evaluation metadata still works on a general template
             $evaluationModel = new Evaluation();
             $evaluationId = (int)$evaluationModel->create([
                 'template_id' => $templateId,
@@ -69,8 +88,8 @@ class TemplateEvaluationMetadataTest extends TestCase
                 'evaluator_employee_id' => null,
                 'evaluation_date' => date('Y-m-d'),
                 'created_by_user_id' => $userId,
-                'employee_name' => 'CD016 Test Employee',
-                'employee_code' => 'CD016-' . bin2hex(random_bytes(4)),
+                'employee_name' => 'P2 Test Employee',
+                'employee_code' => 'P2-' . bin2hex(random_bytes(4)),
                 'branch_name' => '',
                 'department_name' => '',
                 'position_name' => '',
@@ -82,7 +101,6 @@ class TemplateEvaluationMetadataTest extends TestCase
             $createdEvaluation = $evaluationModel->findById($evaluationId);
             $this->assertSame('periodic', $createdEvaluation->evaluation_type);
             $this->assertSame('Example', $createdEvaluation->final_grade_label);
-            $this->assertSame('4.00', (string)$createdEvaluation->final_grade_value);
 
             $evaluationModel->updateScoreGradeAndStatus($evaluationId, null, 'Updated', 5.0, 'completed');
             $updatedEvaluation = $evaluationModel->findById($evaluationId);

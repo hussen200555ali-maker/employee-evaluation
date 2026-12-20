@@ -89,10 +89,13 @@ php tests/runner.php
 
 ## التوثيق
 - [INSTALL.md](INSTALL.md) — التثبيت والإعداد
+- [INSTALL_VERIFICATION.md](INSTALL_VERIFICATION.md) — التحقق من التثبيت (حزمة v1.0)
 - [ENVIRONMENT.md](ENVIRONMENT.md) — بيئة التشغيل
 - [DEVELOPER_GUIDE.md](DEVELOPER_GUIDE.md) — دليل المطوّر
 - [CHANGELOG.md](CHANGELOG.md) — سجل التغييرات
 - [database/README.md](database/README.md) — ملفات قاعدة البيانات
+
+> ملاحظة v1.0: حزمة الإصدار تتضمن مجلد `vendor/` وملفات SQL جاهزة؛ راجع `INSTALL.md` و`INSTALL_VERIFICATION.md` للتثبيت دون إنترنت.
 
 ## لقطات شاشة
 | | |

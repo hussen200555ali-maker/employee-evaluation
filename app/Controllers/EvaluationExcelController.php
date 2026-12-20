@@ -2,13 +2,16 @@
 declare(strict_types=1);
 namespace App\Controllers;
 use App\Core\Auth;
+use App\Core\Audit;
 use App\Core\Controller;
 use App\Core\Flash;
 use App\Models\Branch;
 use App\Models\GradingScale;
 use App\Models\Template;
+use App\Models\TrainingCatalog;
 use App\Models\TrainingProgram;
 use App\Services\EvaluationExcelService;
+use App\Services\ReportScopeService;
 use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 use RuntimeException;
 final class EvaluationExcelController extends Controller
@@ -229,7 +232,10 @@ final class EvaluationExcelController extends Controller
                     $prefillIds = array_values($prefillIds);
                 }
             }
-            $book = $this->excel->buildTemplate($templateId, $employeeId, null, null, $maxRows, $mode, $prefillIds);
+            $book = $this->excel->buildTemplate($templateId, $employeeId, null, null, $maxRows, [
+                'mode' => $mode,
+                'prefill_ids' => $prefillIds,
+            ]);
         } catch (RuntimeException $e) {
             Flash::set($e->getMessage(), 'danger');
             $this->redirect('/training/courses');
@@ -262,6 +268,295 @@ final class EvaluationExcelController extends Controller
                 $items = (new TrainingProgram())->all($targetType === 'workshop' ? 'workshop' : 'course');
         echo json_encode($items);
         exit;
+    }
+
+    /**
+     * CD-043 §6: شاشة التصدير — 6 خطوات (القالب، الفرع، القسم، البرنامج، الصفوف، التنزيل).
+     */
+    public function exportForm(): void
+    {
+        Auth::enforce('evaluations.export');
+        $templates = (new Template())->getAllActiveWithType();
+        $branches = (new Branch())->getAllWithDepartments();
+        $programs = array_map(static function ($p): array {
+            return [
+                'id' => (int) $p->id,
+                'type' => (string) $p->type,
+                'title' => (string) $p->title,
+                'executing_branch_id' => (int) ($p->executing_branch_id ?? 0),
+                'executing_department_id' => (int) ($p->executing_department_id ?? 0),
+                'branch_name' => (string) ($p->branch_name ?? ''),
+                'department_name' => (string) ($p->department_name ?? ''),
+                'start_date' => (string) ($p->start_date ?? ''),
+            ];
+        }, array_merge(
+            (new TrainingProgram())->all('course'),
+            (new TrainingProgram())->all('workshop')
+        ));
+        $limits = $this->excel->exportLimits();
+        // Phase 2 (APPR-EXCEL-EXPORT-REFACTOR-V1.0): catalog-based programs (names only) for strategies (1,2,3).
+        $catalogPrograms = array_map(static function ($c): array {
+            return [
+                'id' => (int) $c->id,
+                'type' => (string) ($c->type ?? 'both'),
+                'title' => (string) ($c->name ?? ''),
+                'status' => (string) ($c->status ?? 'active'),
+                'is_catalog' => true,
+                'branch_id' => 0,
+                'dept_id' => 0,
+            ];
+        }, (new TrainingCatalog())->all());
+        $this->view('evaluations/excel_export', [
+            'pageTitle' => 'تصدير قالب Excel',
+            'templates' => $templates,
+            'branches' => $branches,
+            'programs' => $programs,
+            'catalog_programs' => $catalogPrograms,
+            'limits' => $limits,
+        ]);
+    }
+
+    /**
+     * CD-043 §6: تنزيل ملف التصدير وفق النطاقات المختارة + تسجيل تدقيق.
+     */
+    /**
+     * Phase 3 (A4): return available/export counts for current export filters (AJAX preflight).
+     */
+    public function exportCount(): void
+    {
+        Auth::enforce('evaluations.export');
+        header('Content-Type: application/json; charset=UTF-8');
+        try {
+            $request = $this->resolveExportRequest();
+            $counts = $this->excel->countExportRows(
+                $request['template_id'],
+                $request['effective_branch_id'],
+                $request['effective_department_id'],
+                $request['max_rows'],
+                $request['options']
+            );
+            echo json_encode([
+                'ok' => true,
+                'template_id' => $request['template_id'],
+                'prefill_strategy' => $counts['prefill_strategy'] ?? $request['options']['prefill_strategy'],
+                'max_rows' => $request['max_rows'],
+                'total_available' => (int) ($counts['total_available'] ?? 0),
+                'exported_rows' => (int) ($counts['exported_rows'] ?? 0),
+                'capped' => (bool) ($counts['capped'] ?? false),
+            ], JSON_UNESCAPED_UNICODE);
+        } catch (RuntimeException $e) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'message' => $e->getMessage()], JSON_UNESCAPED_UNICODE);
+        } catch (\Throwable $e) {
+            error_log('Excel export count error: ' . $e->getMessage());
+            http_response_code(500);
+            echo json_encode(['ok' => false, 'message' => 'تعذّر حساب عدد السجلات المتاحة حالياً.'], JSON_UNESCAPED_UNICODE);
+        }
+        exit;
+    }
+
+    /**
+     * Smart Prefill Phase 1 refactor: single normalization path for count + download.
+     * Keeps strategy validation, Q1/Q5 filter handling and A7 scope identical in both endpoints.
+     *
+     * @return array<string,mixed>
+     */
+    private function resolveExportRequest(): array
+    {
+        $limits = $this->excel->exportLimits();
+        $templateId = (int) ($_GET['template_id'] ?? 0);
+        if ($templateId <= 0) {
+            throw new RuntimeException('يرجى اختيار قالب التقييم.');
+        }
+        $template = (new Template())->findById($templateId);
+        if (!$template || (int) ($template->is_active ?? 0) !== 1) {
+            throw new RuntimeException('القالب المحدد غير موجود أو غير نشط.');
+        }
+        $targetType = (string) ($template->target_type ?? 'employee');
+        if (!in_array($targetType, ['employee', 'employee_in_course', 'employee_in_workshop', 'skill'], true)) {
+            throw new RuntimeException('نوع القالب غير مدعوم في CD-043.');
+        }
+
+        $branchId = $this->optionalId($_GET['branch_id'] ?? null);
+        $departmentId = $this->optionalId($_GET['department_id'] ?? null);
+        $isProgram = in_array($targetType, ['employee_in_course', 'employee_in_workshop'], true);
+        $programId = $isProgram ? $this->optionalId($_GET['program_id'] ?? null) : null;
+        $programScope = $isProgram ? (string) ($_GET['program_scope'] ?? 'all') : 'all';
+        if ($programScope !== 'single') {
+            $programId = null;
+        }
+        $maxRows = (int) ($_GET['max_rows'] ?? 100);
+        $maxRows = max($limits['min_rows'], min($maxRows, $limits['max_rows']));
+
+        $prefillStrategy = trim((string) ($_GET['prefill_strategy'] ?? 'blank'));
+        $allowedStrategies = ['blank', 'org', 'previous_evals', 'executing'];
+        if (!in_array($prefillStrategy, $allowedStrategies, true)) {
+            $prefillStrategy = 'blank';
+        }
+        // Option 4 is program-only; never trust the client for this rule.
+        if ($prefillStrategy === 'executing' && !$isProgram) {
+            $prefillStrategy = 'blank';
+        }
+
+        $this->assertScopeExists($branchId, $departmentId);
+        $executingBranchId = $this->optionalId($_GET['executing_branch_id'] ?? null);
+        $executingDeptId = $this->optionalId($_GET['executing_department_id'] ?? null);
+        $this->assertScopeExists($executingBranchId, $executingDeptId);
+
+        // Q1/Q5: option 4 ignores employee branch/department filters; executing/program filters are primary.
+        $effectiveBranchId = $branchId;
+        $effectiveDepartmentId = $departmentId;
+        if ($prefillStrategy === 'executing' && $isProgram) {
+            $effectiveBranchId = null;
+            $effectiveDepartmentId = null;
+        }
+
+        // A7: resolve once in the service layer; the builder applies it as a mandatory SQL predicate.
+        $scope = (new ReportScopeService())->resolve();
+        $options = [
+            'prefill_strategy' => $prefillStrategy,
+            'mode' => $prefillStrategy === 'blank' ? 'empty' : 'prefill',
+            'program_scope' => $programScope,
+            // executing: execution records (training_programs instances).
+            // blank/org/previous_evals: catalog-based programs (names only; context empty).
+            'program_source' => ($prefillStrategy === 'executing') ? 'execution' : 'catalog',
+            'executing_branch_id' => $isProgram ? ($executingBranchId ?? $branchId) : $branchId,
+            'executing_department_id' => $isProgram ? ($executingDeptId ?? $departmentId) : $departmentId,
+            'user_id' => (int) Auth::id(),
+            'scope' => [
+                'mode' => (string) ($scope['mode'] ?? ReportScopeService::MODE_NONE),
+                'branch_id' => isset($scope['branch_id']) ? (int) $scope['branch_id'] : null,
+                'department_id' => isset($scope['department_id']) ? (int) $scope['department_id'] : null,
+                'employee_id' => isset($scope['employee_id']) ? (int) $scope['employee_id'] : null,
+            ],
+        ];
+        if ($programId !== null) {
+            if ((string) ($options['program_source'] ?? 'execution') === 'catalog') {
+                // Catalog-based program selected (options 1,2,3): no execution context yet.
+                // Context fields stay empty for the user to fill later; import creates the instance.
+                $options['program_id'] = 0;
+            } else {
+                $options['program_id'] = $programId;
+            }
+            $options['program_title'] = (string) ($_GET['program_title'] ?? '');
+        }
+
+        return [
+            'limits' => $limits,
+            'template_id' => $templateId,
+            'target_type' => $targetType,
+            'is_program' => $isProgram,
+            'branch_id' => $branchId,
+            'department_id' => $departmentId,
+            'effective_branch_id' => $effectiveBranchId,
+            'effective_department_id' => $effectiveDepartmentId,
+            'program_scope' => $programScope,
+            'program_id' => $programId,
+            'max_rows' => $maxRows,
+            'options' => $options,
+        ];
+    }
+
+    public function downloadExport(): void
+    {
+        Auth::enforce('evaluations.export');
+        $employeeId = $this->currentEmployeeId();
+        $templateId = (int) ($_GET['template_id'] ?? 0);
+        $filename = 'evaluation-template-' . ($templateId > 0 ? $templateId : 'x') . '-' . date('Ymd-His') . '.xlsx';
+        $tmpFile = null;
+        try {
+            $request = $this->resolveExportRequest();
+            $options = $request['options'];
+            $counts = $this->excel->countExportRows(
+                $request['template_id'],
+                $request['effective_branch_id'],
+                $request['effective_department_id'],
+                $request['max_rows'],
+                $options
+            );
+            $book = $this->excel->buildTemplate(
+                $request['template_id'],
+                $employeeId,
+                $request['effective_branch_id'],
+                $request['effective_department_id'],
+                $request['max_rows'],
+                $options
+            );
+
+            $tmpFile = tempnam(sys_get_temp_dir(), 'cd043_export_');
+            if ($tmpFile === false) {
+                throw new RuntimeException('تعذر إنشاء ملف التصدير المؤقت.');
+            }
+            (new Xlsx($book))->save($tmpFile);
+            $size = (int) filesize($tmpFile);
+            $maxBytes = $request['limits']['max_file_size_mb'] * 1024 * 1024;
+            if ($size > $maxBytes) {
+                throw new RuntimeException('حجم الملف الناتج يتجاوز الحد الأقصى (' . $request['limits']['max_file_size_mb'] . ' ميجابايت).');
+            }
+            Audit::log('EVALUATION_EXCEL_EXPORTED', $request['template_id'], 'form_templates', [
+                'template_id' => $request['template_id'],
+                'target_type' => $request['target_type'],
+                'branch_id' => $request['branch_id'],
+                'department_id' => $request['department_id'],
+                'program_scope' => $request['program_scope'],
+                'program_id' => $request['program_id'],
+                'prefill_strategy' => $options['prefill_strategy'],
+                'executing_branch_id' => $options['executing_branch_id'] ?? null,
+                'executing_department_id' => $options['executing_department_id'] ?? null,
+                'scope_mode' => $options['scope']['mode'] ?? null,
+                'max_rows' => $request['max_rows'],
+                'total_available' => (int) ($counts['total_available'] ?? 0),
+                'exported_rows' => (int) ($counts['exported_rows'] ?? 0),
+                'capped' => (bool) ($counts['capped'] ?? false),
+                'filename' => $filename,
+                'size' => $size,
+                'evaluator_employee_id' => $employeeId,
+            ]);
+
+            while (ob_get_level() > 0) { ob_end_clean(); }
+            header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+            header('Content-Disposition: attachment; filename="' . $filename . '"');
+            header('Content-Length: ' . $size);
+            header('X-Content-Type-Options: nosniff');
+            readfile($tmpFile);
+            @unlink($tmpFile);
+            exit;
+        } catch (RuntimeException $e) {
+            if ($tmpFile !== null && is_file($tmpFile)) { @unlink($tmpFile); }
+            Flash::set($e->getMessage(), 'danger');
+            $this->redirect('/evaluations/excel/export');
+        } catch (\Throwable $e) {
+            if ($tmpFile !== null && is_file($tmpFile)) { @unlink($tmpFile); }
+            error_log('Excel export error: ' . $e->getMessage());
+            Flash::set('تعذر إنشاء ملف التصدير. يرجى المحاولة مرة أخرى.', 'danger');
+            $this->redirect('/evaluations/excel/export');
+        }
+    }
+
+    private function optionalId($value): ?int
+    {
+        if ($value === null || $value === '') { return null; }
+        $id = (int) $value;
+        return $id > 0 ? $id : null;
+    }
+
+    private function assertScopeExists(?int $branchId, ?int $departmentId): void
+    {
+        $pdo = \App\Core\Database::getInstance()->getPdo();
+        if ($branchId !== null) {
+            $stmt = $pdo->prepare('SELECT id FROM branches WHERE id = :id');
+            $stmt->execute(['id' => $branchId]);
+            if ($stmt->fetch() === false) { throw new RuntimeException('الفرع المحدد غير موجود.'); }
+        }
+        if ($departmentId !== null) {
+            $stmt = $pdo->prepare('SELECT branch_id FROM departments WHERE id = :id');
+            $stmt->execute(['id' => $departmentId]);
+            $row = $stmt->fetch(\PDO::FETCH_ASSOC);
+            if ($row === false) { throw new RuntimeException('القسم المحدد غير موجود.'); }
+            if ($branchId !== null && (int) $row['branch_id'] !== $branchId) {
+                throw new RuntimeException('القسم المحدد لا يتبع الفرع المختار.');
+            }
+        }
     }
 }
 

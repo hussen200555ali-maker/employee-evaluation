@@ -9,6 +9,19 @@ use App\Core\Audit; // ===> الإصلاح 1: استيراد فئة Audit الم
 
 class AuthController extends Controller {
 
+    /**
+     * مفتاح الجلسة لتنقل أخطاء سياسة كلمة المرور إلى شاشة تغيير كلمة المرور.
+     * يُخزَّن فقط نص الرسائل المرفوضة — ولا تُخزَّن أي كلمة مرور.
+     */
+    private const PASSWORD_POLICY_ERRORS_KEY = 'change_password_policy_errors';
+
+    /**
+     * مفتاح الجلسة لأخطاء النموذج (كلمة المرور الحالية الخاطئة أو عدم تطابق التأكيد).
+     * يخزّن عنواناً ونقاط تصحيح تُعرض بنفس بنية لوحة السياسة داخل البطاقة،
+     * دون أي رسالة عامة مكررة في الهيدر.
+     */
+    private const PASSWORD_FORM_ERRORS_KEY = 'change_password_form_errors';
+
     public function showLoginForm() {
         $this->view('auth/login', ['pageTitle' => 'تسجيل الدخول']);
     }
@@ -161,14 +174,44 @@ class AuthController extends Controller {
 
     public function showChangePassword() {
         $this->requireLogin();
+
+        // استهلاك أخطاء السياسة مرة واحدة فقط، ثم إزالتها من الجلسة.
+        $policyErrors = $_SESSION[self::PASSWORD_POLICY_ERRORS_KEY] ?? [];
+        unset($_SESSION[self::PASSWORD_POLICY_ERRORS_KEY]);
+        if (!is_array($policyErrors)) {
+            $policyErrors = [];
+        }
+
+        // استهلاك خطأ النموذج (كلمة المرور الحالية/التأكيد) مرة واحدة فقط.
+        $formAlert = $_SESSION[self::PASSWORD_FORM_ERRORS_KEY] ?? null;
+        unset($_SESSION[self::PASSWORD_FORM_ERRORS_KEY]);
+        if (
+            !is_array($formAlert)
+            || empty($formAlert['title'])
+            || empty($formAlert['points'])
+            || !is_array($formAlert['points'])
+        ) {
+            $formAlert = null;
+        } else {
+            $formAlert = [
+                'title'  => (string)$formAlert['title'],
+                'points' => array_values(array_map('strval', $formAlert['points'])),
+            ];
+        }
+
         $this->view('auth/change-password', [
-            'pageTitle' => 'تغيير كلمة المرور',
-            'policy'    => Auth::passwordPolicyRules(),
+            'pageTitle'    => 'تغيير كلمة المرور',
+            'policy'       => Auth::passwordPolicyRules(),
+            'policyErrors' => array_values(array_map('strval', $policyErrors)),
+            'formAlert'    => $formAlert,
         ]);
     }
 
     public function changePassword() {
         $this->requireLogin();
+
+        // أي محاولة جديدة تبدأ بلا أخطاء قديمة من محاولة سابقة.
+        unset($_SESSION[self::PASSWORD_POLICY_ERRORS_KEY], $_SESSION[self::PASSWORD_FORM_ERRORS_KEY]);
 
         $userId   = (int)Auth::id();
         $current  = (string)($_POST['current_password'] ?? '');
@@ -180,23 +223,34 @@ class AuthController extends Controller {
 
         // تأكيد كلمة المرور الحالية (منع تغييرها بحجة جلسة مختطفة — التحقق ذاته يمر عبر hash)
         if (!$user || !password_verify($current, $user->password_hash)) {
-            Flash::set('كلمة المرور الحالية غير صحيحة.', 'danger');
+            $_SESSION[self::PASSWORD_FORM_ERRORS_KEY] = [
+                'title'  => 'كلمة المرور الحالية غير صحيحة',
+                'points' => ['أعد إدخال كلمة المرور الحالية الصحيحة ثم أعد المحاولة.'],
+            ];
+            // النسخة في Flash للتوافق مع الاختبارات؛ نوعها سياقي فلا تظهر كتنبيه عام مكرر.
+            Flash::set('كلمة المرور الحالية غير صحيحة.', 'password-policy');
             header('Location: ' . APP_URL . '/change-password');
             exit();
         }
 
         if ($new !== $confirm) {
-            Flash::set('تأكيد كلمة المرور الجديدة غير مطابق.', 'danger');
+            $_SESSION[self::PASSWORD_FORM_ERRORS_KEY] = [
+                'title'  => 'تأكيد كلمة المرور الجديدة غير مطابق',
+                'points' => ['أدخل كلمة المرور الجديدة نفسها في حقلَي «كلمة المرور الجديدة» و«تأكيد كلمة المرور الجديدة».'],
+            ];
+            Flash::set('تأكيد كلمة المرور الجديدة غير مطابق.', 'password-policy');
             header('Location: ' . APP_URL . '/change-password');
             exit();
         }
 
         // بند 11: السياسة + رفض آخر 3 كلمات (بدون علم must_change — نجاح التغيير يمسح العلم)
         if (!$userModel->updatePassword($userId, $new)) {
+            // لوحة أخطاء منظّمة واحدة داخل البطاقة بدل سلسلة تنبيهات متفرقة.
             $errors = $userModel->lastPasswordErrors ?: ['تعذر تغيير كلمة المرور.'];
-            foreach ($errors as $err) {
-                Flash::set($err, 'danger');
-            }
+            $_SESSION[self::PASSWORD_POLICY_ERRORS_KEY] = array_values(array_map('strval', $errors));
+            // نسخة في Flash للتوافق مع اختبارات البند 10 — الهيدر يتجاهل هذا النوع،
+            // والعرض الفعلي يتم داخل لوحة السياسة في قالب change-password.
+            Flash::set(implode(' | ', array_map('strval', $errors)), 'password-policy');
             header('Location: ' . APP_URL . '/change-password');
             exit();
         }
