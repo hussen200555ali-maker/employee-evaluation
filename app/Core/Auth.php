@@ -160,6 +160,18 @@ class Auth {
         }
     }
 
+    /**
+     * Phase 1 (IAM RBAC): حارس صريح لعمليات إدارة الأدوار والصلاحيات.
+     * يطبع 403 وينهي التنفيذ إذا لم يكن المستخدم الحالي دور Admin النظامي.
+     */
+    public static function enforceSystemAdmin(): void {
+        if (!self::isAdmin()) {
+            $errorController = new ErrorController();
+            $errorController->forbidden('roles.manage (Admin only)');
+            exit();
+        }
+    }
+
     // ======================================================================
     // دوال CSRF (حماية من هجمات التزوير)
     // ======================================================================
@@ -453,7 +465,7 @@ class Auth {
         $ids = array_map('intval', $ids);
         if ($ids === []) {
             // Fallback آمن (بند 14): سجّل خطأ، ولا تُرسل إشعارات.
-            error_log('CD004_ITEM14: لا يوجد دور Admin نظامي (name=Admin AND is_system_role=1) — لن تُرسل إشعارات المشرفين.');
+            error_log('IAM_PHASE1: لا يوجد دور Admin نظامي (name=Admin AND is_system_role=1) — لن تُرسل إشعارات المشرفين.');
         }
         self::$adminRoleIdsCache = $ids;
         return $ids;

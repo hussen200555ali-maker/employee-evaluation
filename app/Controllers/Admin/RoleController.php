@@ -8,8 +8,44 @@ use App\Models\Role; // استيراد المودل
 class RoleController extends Controller {
 
     public function __construct() {
-        // حماية كل دوال هذه الوحدة
+        // حماية كل دوال هذه الوحدة: صلاحية roles.manage + دور Admin النظامي فقط.
         Auth::enforce('roles.manage');
+        Auth::enforceSystemAdmin();
+    }
+
+    /**
+     * أسماء الأدوار النظامية المحجوزة التي لا يجوز إنشاؤها كأدوار مخصصة.
+     *
+     * @return string[]
+     */
+    private function reservedRoleNames(): array
+    {
+        return ['Admin', 'HR', 'Manager', 'Staff'];
+    }
+
+    /**
+     * يمنع تعديل/حذف أدوار النظام (Admins, HR, Manager, Staff) ويسمح بالأدوار المخصصة فقط.
+     */
+    private function requireCustomRole(\App\Models\Role $roleModel, int $roleId, string $action): ?object
+    {
+        $role = $roleModel->findById($roleId);
+        if (!$role) {
+            \App\Core\Flash::set('الدور غير موجود.', 'danger');
+            header('Location: ' . APP_URL . '/admin/roles');
+            exit();
+        }
+        if ((int)($role->is_system_role ?? 0) === 1) {
+            \App\Core\Audit::log($action, $roleId, 'roles', [
+                'blocked' => true,
+                'reason' => 'system_role_protected',
+                'role_name' => $role->name,
+                'actor_id' => Auth::id(),
+            ]);
+            \App\Core\Flash::set('لا يمكن تعديل أو حذف دور نظامي.', 'danger');
+            header('Location: ' . APP_URL . '/admin/roles');
+            exit();
+        }
+        return $role;
     }
 
     /**
@@ -89,11 +125,19 @@ public function updatePermission() {
         exit();
     }
 
-    // جلب الدور للتأكد من أنه ليس دور "Admin"
+    // جلب الدور للتأكد من وجوده ولحماية دور Admin النظامي.
     $role = $roleModel->findById($roleId);
-    if ($role && $role->name === 'Admin') {
+    if (!$role) {
+        http_response_code(404); // Not Found
+        echo json_encode(['success' => false, 'message' => 'الدور غير موجود.']);
+        exit();
+    }
+    // يُمنع فقط تعديل صلاحيات دور Admin النظامي (حماية صلاحيات النظام الأساسية).
+    // أدوار HR/Manager/Staff النظامية تبقى قابلة لتبديل الصلاحيات من قِبل Admin،
+    // بينما منع تعديل/حذف هوية الدور (update/destroy) مطبَّق في مكان آخر.
+    if ($role->name === 'Admin' && (int)($role->is_system_role ?? 0) === 1) {
         http_response_code(403 ); // Forbidden
-        echo json_encode(['success' => false, 'message' => 'لا يمكن تعديل صلاحيات دور المدير.']);
+        echo json_encode(['success' => false, 'message' => 'لا يمكن تعديل صلاحيات دور Admin النظامي.']);
         exit();
     }
 
@@ -137,6 +181,9 @@ public function updatePermission() {
             'new' => $isChecked ? $permPair : null,
             'actor_id' => Auth::id(),
         ]);
+        if (method_exists(Auth::class, 'clearAdminRoleIdsCache')) {
+            Auth::clearAdminRoleIdsCache();
+        }
         echo json_encode(['success' => true, 'message' => 'تم تحديث الصلاحية بنجاح.']);
     } else {
         http_response_code(500 ); // Internal Server Error
@@ -174,12 +221,40 @@ public function store() {
     // التأكد من أن الطلب هو POST
     if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         // 1. تنظيف البيانات القادمة من النموذج
-        $roleName = trim($_POST['name']);
-        $description = trim($_POST['description']);
+        $roleName = trim((string)($_POST['name'] ?? ''));
+        $description = trim((string)($_POST['description'] ?? ''));
 
-        // 2. التحقق من أن البيانات ليست فارغة
-        if (empty($roleName) || empty($description)) {
-            \App\Core\Flash::set('الرجاء ملء جميع الحقول المطلوبة.', 'danger');
+        // 2. تحقق خادمي صارم من الاسم والوصف
+        if ($roleName === '' || $description === ''
+            || strlen($roleName) < 3 || strlen($roleName) > 50
+            || !preg_match('/^[A-Za-z][A-Za-z0-9_]*$/', $roleName)) {
+            \App\Core\Flash::set('اسم الدور يجب أن يكون 3-50 حرفًا إنجليزيًا/رقمًا/underscore ويبدأ بحرف، والوصف مطلوب.', 'danger');
+            header('Location: ' . APP_URL . '/admin/roles/create');
+            exit();
+        }
+
+        // منع الأسماء المحجوزة للأدوار النظامية (case-insensitive)
+        if (in_array(strtolower($roleName), array_map('strtolower', $this->reservedRoleNames()), true)) {
+            \App\Core\Audit::log('ROLE_CREATE', null, 'roles', [
+                'blocked' => true,
+                'reason' => 'reserved_role_name',
+                'name' => $roleName,
+                'actor_id' => Auth::id(),
+            ]);
+            \App\Core\Flash::set('اسم الدور محجوز لنظام الأدوار.', 'danger');
+            header('Location: ' . APP_URL . '/admin/roles/create');
+            exit();
+        }
+
+        // الأدوار المخصصة فقط: أي محاولة لتمرير is_system_role=1 تُرفض بوضوح.
+        if (isset($_POST['is_system_role']) && (string)$_POST['is_system_role'] !== '0') {
+            \App\Core\Audit::log('ROLE_CREATE', null, 'roles', [
+                'blocked' => true,
+                'reason' => 'system_role_flag_rejected',
+                'name' => $roleName,
+                'actor_id' => Auth::id(),
+            ]);
+            \App\Core\Flash::set('لا يمكن إنشاء دور نظامي من الواجهة.', 'danger');
             header('Location: ' . APP_URL . '/admin/roles/create');
             exit();
         }
@@ -187,10 +262,20 @@ public function store() {
         // 3. إنشاء كائن من المودل
         $roleModel = new \App\Models\Role();
 
-        // 4. استدعاء دالة الإنشاء في المودل
+        // 4. استدعاء دالة الإنشاء في المودل (تفرض is_system_role=0)
         if ($roleModel->createRole($roleName, $description)) {
+            $newRole = $roleModel->findByName($roleName);
+            $newId = (int)($newRole->id ?? 0);
             // في حالة النجاح، سجل الإجراء وعيّن رسالة نجاح
-            \App\Core\Audit::log('ROLE_CREATE', null, 'roles', ['name' => $roleName]);
+            \App\Core\Audit::log('ROLE_CREATE', $newId ?: null, 'roles', [
+                'old' => null,
+                'new' => ['id' => $newId, 'name' => $roleName, 'description' => $description, 'is_system_role' => 0],
+                'name' => $roleName,
+                'actor_id' => Auth::id(),
+            ]);
+            if (method_exists(Auth::class, 'clearAdminRoleIdsCache')) {
+                Auth::clearAdminRoleIdsCache();
+            }
             \App\Core\Flash::set('تم إنشاء الدور الجديد بنجاح.', 'success');
         } else {
             // في حالة الفشل، عيّن رسالة خطأ
@@ -208,22 +293,35 @@ public function store() {
 
 public function update() {
     if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-        $id = (int)$_POST['id'];
-        $description = trim($_POST['description']);
+        $id = (int)($_POST['id'] ?? 0);
+        $description = trim((string)($_POST['description'] ?? ''));
+        if ($id < 1 || $description === '') {
+            \App\Core\Flash::set('بيانات تعديل الدور غير صالحة.', 'danger');
+            header('Location: ' . APP_URL . '/admin/roles');
+            exit();
+        }
 
         $roleModel = new \App\Models\Role();
-        // البند 8: التقاط الوصف القديم قبل التحديث.
-        $roleBefore = $roleModel->findById($id);
-        $oldDescription = $roleBefore ? $roleBefore->description : null;
+        // الأدوار النظامية محمية — يُسمح بتعديل الأدوار المخصصة فقط.
+        $roleBefore = $this->requireCustomRole($roleModel, $id, 'ROLE_UPDATE');
+        $old = [
+            'id' => (int)$roleBefore->id,
+            'name' => $roleBefore->name,
+            'description' => $roleBefore->description,
+            'is_system_role' => (int)$roleBefore->is_system_role,
+        ];
 
         if ($roleModel->updateRole($id, $description)) {
           //تجسل العملية
           // البند 8: تسجيل الوصف القديم/الجديد.
           \App\Core\Audit::log('ROLE_UPDATE', $id, 'roles', [
-            'old' => ['description' => $oldDescription],
-            'new' => ['description' => $description],
+            'old' => $old,
+            'new' => ['id' => $id, 'name' => $roleBefore->name, 'description' => $description, 'is_system_role' => 0],
+            'actor_id' => Auth::id(),
           ]);
-            
+          if (method_exists(Auth::class, 'clearAdminRoleIdsCache')) {
+              Auth::clearAdminRoleIdsCache();
+          }
           \App\Core\Flash::set('تم تحديث وصف الدور بنجاح.', 'success');
         } else {
             \App\Core\Flash::set('حدث خطأ أثناء تحديث الدور.', 'danger');
@@ -235,12 +333,33 @@ public function update() {
 
 public function destroy() {
     if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-        $id = (int)$_POST['id'];
-        
+        $id = (int)($_POST['id'] ?? 0);
+        if ($id < 1) {
+            \App\Core\Flash::set('بيانات حذف الدور غير صالحة.', 'danger');
+            header('Location: ' . APP_URL . '/admin/roles');
+            exit();
+        }
+
         $roleModel = new \App\Models\Role();
+        // الأدوار النظامية محمية — يُسمح بحذف الأدوار المخصصة فقط.
+        $role = $this->requireCustomRole($roleModel, $id, 'ROLE_DELETE');
+        $old = [
+            'id' => (int)$role->id,
+            'name' => $role->name,
+            'description' => $role->description,
+            'is_system_role' => (int)$role->is_system_role,
+        ];
+
         if ($roleModel->deleteRole($id)) {
           //تجسيل عملية الحذف  
-          \App\Core\Audit::log('ROLE_DELETE', $id, 'roles');
+          \App\Core\Audit::log('ROLE_DELETE', $id, 'roles', [
+            'old' => $old,
+            'new' => null,
+            'actor_id' => Auth::id(),
+          ]);
+          if (method_exists(Auth::class, 'clearAdminRoleIdsCache')) {
+              Auth::clearAdminRoleIdsCache();
+          }
             \App\Core\Flash::set('تم حذف الدور بنجاح.', 'success');
         } else {
             \App\Core\Flash::set('لا يمكن حذف هذا الدور، قد يكون مرتبطاً بمستخدمين.', 'danger');

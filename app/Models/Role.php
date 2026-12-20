@@ -180,6 +180,13 @@ public function findById($id) {
     return $this->db->fetch();
 }
 
+/** يبحث عن دور واحد باسمه (يُستخدم لتسجيل ID الدور المُنشأ حديثًا في الـ audit). */
+public function findByName($name) {
+    $this->db->query("SELECT * FROM roles WHERE name = :name LIMIT 1");
+    $this->db->bind(':name', $name);
+    return $this->db->fetch();
+}
+
 /**
  * بند 6 (CD-006): يبحث عن صلاحية واحدة بمعرّفها (للتحقق من الاسم ومنع تصعيد الصلاحيات).
  *
