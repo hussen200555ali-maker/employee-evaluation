@@ -147,7 +147,7 @@ class CD029CourseLinkingTest extends TestCase
     {
         $viewFile = APP_ROOT . '/app/Views/evaluations/bulk-create.php';
         $content = file_get_contents($viewFile);
-        $this->assertStringContainsString('contextSelectWrap', $content, 'bulk-create.php must contain contextSelectWrap element');
+        $this->assertStringContainsString('template-picker-container', $content, 'bulk-create.php must contain the current template picker container');
         $this->assertStringContainsString('context_id', $content, 'bulk-create.php must send context_id in payload');
         $this->assertStringContainsString('data-target', $content, 'template options must have data-target attribute');
     }
