@@ -19,8 +19,9 @@ class UserController extends Controller {
      * تعمل كحارس بوابة لهذه الوحدة بأكملها.
      */
     public function __construct() {
-        // البند 7: حارس الوصول أصبح قائمًا على الصلاحيات بدل دور "Admin" وحده.
-        // `Auth::can()` يتجاوز الفحص تلقائيًا لمن يملك الصلاحية (bypass عبر `Auth::isAdmin()`).
+        // البند 7: حارس الوصول قائم على الصلاحيات (data-driven).
+        // سابقًا كان يُذكر تجاوز عبر Auth::isAdmin() — لم يعد هناك تجاوز برمجي؛
+        // Admin يملك الصلاحيات من role_permissions (انظر OOS-18/CD-014).
         // حارس كل عملية (create/edit/delete) موضوع داخل دالتها لتحديد العملية المسموحة.
         Auth::enforce('users.view');
     }

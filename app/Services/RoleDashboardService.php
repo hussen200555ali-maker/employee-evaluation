@@ -5,6 +5,7 @@ namespace App\Services;
 
 use App\Core\Database;
 use PDO;
+use App\Services\ReportScopeService;
 
 /** Produces permission-aware dashboard data; the browser never chooses a data scope. */
 final class RoleDashboardService
@@ -123,22 +124,58 @@ final class RoleDashboardService
 
     private function resolvePersona(int $employeeId, array $permissions, array $roles): string
     {
-        if (in_array('Admin', $roles, true) || in_array('admin', array_map('strtolower', $roles), true)) { return 'admin'; }
-        if (in_array('reports.view.all', $permissions, true) && in_array('employees.view', $permissions, true)) { return 'hr'; }
+        $roleNames = array_values(array_map('strval', $roles));
+        $lowerRoles = array_map('strtolower', $roleNames);
+
+        // Phase 1: Admin/HR/Manager persona يعتمد على اسم الدور فقط (لا صلاحيات reports.view.all).
+        if (in_array('admin', $lowerRoles, true)) { return 'admin'; }
+        if (in_array('hr', $lowerRoles, true)) { return 'hr'; }
+        if (in_array('manager', $lowerRoles, true)) { return 'manager'; }
+
+        // الأدوار المخصصة: من يملك reports.view.all صراحةً يحصل على نطاق مؤسسي،
+        // وإلا يُطبّق نفس نطاق ReportScopeService (قسم/فرع/ذاته) دون ALL ضمني.
+        $scope = $this->reportScope()->resolve();
+        if ($scope['mode'] === ReportScopeService::MODE_ALL) { return 'hr'; }
+        if ($scope['mode'] === ReportScopeService::MODE_NONE) { return 'self'; }
+
         if (in_array('reports.view.team', $permissions, true) && $employeeId > 0) { return 'manager'; }
         if (in_array('evaluations.fill', $permissions, true) && $employeeId > 0) { return 'evaluator'; }
         return 'self';
     }
 
-    /** @return array{0:string,1:array<string,int>,2:string} */
+    /**
+     * Phase 1 (IAM RBAC): يطبّق نفس ترتيب/قواعد ReportScopeService حرفيًا على استعلامات لوحة التحكم،
+     * بدل منطق persona مستقل كان يمنح Manager نطاق الشركة بسبب reports.view.all.
+     *
+     * @return array{0:string,1:array<string,mixed>,2:string}
+     */
     private function evaluationScope(string $persona, int $employeeId): array
     {
-        return match ($persona) {
-            'admin', 'hr' => ['1=1', [], 'نطاق مؤسسي'],
-            'manager' => ['e.manager_id=:scope_employee', ['scope_employee'=>$employeeId], 'فريقك المباشر'],
-            'evaluator' => ['ev.evaluator_employee_id=:scope_employee', ['scope_employee'=>$employeeId], 'التقييمات المسندة إليك'],
-            default => ['ev.evaluated_employee_id=:scope_employee', ['scope_employee'=>$employeeId], 'ملفك الشخصي'],
+        $scope = $this->reportScope()->resolve();
+        $params = [];
+
+        $where = match ($scope['mode']) {
+            ReportScopeService::MODE_ALL => '1=1',
+            ReportScopeService::MODE_BRANCH => $this->scopeWhere('e.branch_id = :scope_branch', $params, 'scope_branch', (int)$scope['branch_id']),
+            ReportScopeService::MODE_DEPARTMENT => $this->scopeWhere('e.department_id = :scope_department', $params, 'scope_department', (int)$scope['department_id']),
+            ReportScopeService::MODE_EMPLOYEE => $this->scopeWhere('e.id = :scope_employee', $params, 'scope_employee', (int)$scope['employee_id']),
+            default => '1=0',
         };
+
+        $label = $scope['label'] !== '' ? (string)$scope['label'] : 'نطاقك';
+        return [$where, $params, $label];
+    }
+
+    /** @param array<string,mixed> $params */
+    private function scopeWhere(string $sql, array &$params, string $key, int $value): string
+    {
+        $params[$key] = $value;
+        return $sql;
+    }
+
+    private function reportScope(): ReportScopeService
+    {
+        return new ReportScopeService($this->database);
     }
 
     private function employeeMetric(string $persona, int $employeeId): int

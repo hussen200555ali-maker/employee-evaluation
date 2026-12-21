@@ -15,6 +15,7 @@ class AuthTest extends TestCase
     /** معرّفات أدوار مؤقتة بُذرت خلال الاختبارات — تُنظَّف في tearDown */
     private array $seededRoles = [];
 
+
     public function tearDown(): void
     {
         $this->cleanupStatusUsers();
@@ -47,8 +48,8 @@ class AuthTest extends TestCase
     }
 
     /**
-     * يضمن دور Admin نظامي داخل الاختبار فقط: البيئة الحالية لا تحتوي هذا الدور،
-     * فيُبذر بمعرّف مسجَّل في $seededRoles ويُنظَّف في tearDown بالـ ID.
+     * Phase 1 (IAM RBAC): لا يُبذر دور Admin نظامي بعد الآن.
+     * البيئة يجب أن تحتوي دور Admin الحقيقي (A1). نتحقق من وجوده دون إنشائه أو حذفه.
      */
     private function ensureSystemAdminRole(): int
     {
@@ -56,19 +57,11 @@ class AuthTest extends TestCase
         $existing = (int)$db->query(
             "SELECT id FROM roles WHERE name = 'Admin' AND is_system_role = 1 ORDER BY id LIMIT 1"
         )->fetchColumn();
-        if ($existing > 0) {
-            \App\Core\Auth::clearAdminRoleIdsCache();
-            return $existing;
-        }
-        $db->prepare("INSERT INTO roles (name, description, is_system_role)
-                      VALUES ('Admin', 'دور مؤقت لاختبارات المصادقة', 1)")->execute();
-        $roleId = (int)$db->lastInsertId();
-        $this->seededRoles[] = $roleId;
-        // Admin يحمل كل الصلاحيات (ترحيل CD-014) — السلوك نفسه يُبذر اختباريًا.
-        $db->prepare('INSERT INTO role_permissions (role_id, permission_id) SELECT ?, id FROM permissions')
-           ->execute([$roleId]);
         \App\Core\Auth::clearAdminRoleIdsCache();
-        return $roleId;
+        if ($existing < 1) {
+            $this->fail('البيئة لا تحتوي دور Admin نظامي (name=Admin AND is_system_role=1) — نفّذ A1 أولًا.');
+        }
+        return $existing;
     }
 
     private function seedAdminUser(string $username): int
