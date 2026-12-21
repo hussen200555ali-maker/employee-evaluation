@@ -1308,6 +1308,8 @@ echo "SURVIVED_GUARD";
 
     public function testNoInvalidationInsideCacheWindow(): void
     {
+        // U1-B: invalidation is immediate (no 60s cache window). A version mismatch
+        // must invalidate even when a recent check timestamp exists.
         $this->skipIfDbUnavailable();
         $u = 'cd004.item8.cache.' . uniqid() . '@test.local';
         $this->seededUsernames = [$u];
@@ -1316,20 +1318,80 @@ echo "SURVIVED_GUARD";
         $userId = $this->seedStatusUser($u, 'active');
         $dbVersion = $this->permissionsVersionOfId($userId);
 
-        // نسخة هرمة عمدًا لكن وقت الفحص حديث (داخل نافذة 60 ثانية)
         $_SESSION['user_id'] = $userId;
         $_SESSION['user_roles'] = ['User'];
         $_SESSION['permissions_version'] = $dbVersion - 1;
         $_SESSION['permissions_check_at'] = time();
 
-        $this->assertFalse(Auth::permissionsNeedRefresh(), 'داخل نافذة 60 ثانية لا تُقرأ نسخة DB ولا يُفشَل الفحص');
-        $this->assertTrue(Auth::check(), 'الجلسة تظل سليمة داخل النافذة');
-
-        // فرض انتهاء النافذة → الاختيار عن الهرمة
-        $_SESSION['permissions_check_at'] = 0;
-        $this->assertTrue(Auth::permissionsNeedRefresh(), 'عند خروج النافذة يُكشف اختلاف النسخة الهرمة');
+        $this->assertTrue(Auth::permissionsNeedRefresh(), 'U1-B: version mismatch must invalidate immediately even inside former cache window');
     }
 
+    public function testSuspendedUserInvalidatedImmediately(): void
+    {
+        $this->skipIfDbUnavailable();
+        $u = 'u1b.suspended.' . uniqid() . '@test.local';
+        $this->seededUsernames = [$u];
+        $this->cleanupStatusUsers();
+
+        $userId = $this->seedStatusUser($u, 'active');
+        $dbVersion = $this->permissionsVersionOfId($userId);
+
+        // suspend the user (status changes; version may also be bumped by U1-A model paths,
+        // but status guard must catch suspension regardless).
+        $this->testDb()->prepare("UPDATE users SET status='suspended' WHERE id=?")->execute([$userId]);
+
+        $script = $this->tempFile('php');
+        file_put_contents($script, '<?php
+require ' . var_export(APP_ROOT . '/tests/bootstrap.php', true) . ';
+$_SESSION["user_id"] = ' . $userId . ';
+$_SESSION["user_roles"] = ["User"];
+$_SESSION["user_permissions"] = [];
+$_SESSION["permissions_version"] = ' . $dbVersion . ';
+$_SESSION["permissions_check_at"] = time();
+register_shutdown_function(function () {
+    echo "AFTER_USER_ID=" . ($_SESSION["user_id"] ?? "none") . PHP_EOL;
+    echo "AFTER_FLASH=" . json_encode($_SESSION[\\App\\Core\\Flash::FLASH_KEY] ?? [], JSON_UNESCAPED_UNICODE) . PHP_EOL;
+});
+\\App\\Core\\Auth::invalidateSessionIfPermissionsChanged();
+echo "SURVIVED_SUSPENDED";
+');
+        $res = $this->runCli([$script]);
+        $this->assertFalse(str_contains($res['stdout'], 'SURVIVED_SUSPENDED'), 'suspended session must be invalidated immediately');
+        $this->assertStringContainsString('AFTER_USER_ID=none', $res['stdout']);
+        $this->assertStringContainsString('يرجى تسجيل الدخول مجددًا', $res['stdout']);
+    }
+
+    public function testDeletedUserInvalidatedImmediately(): void
+    {
+        $this->skipIfDbUnavailable();
+        $u = 'u1b.deleted.' . uniqid() . '@test.local';
+        $this->seededUsernames = [$u];
+        $this->cleanupStatusUsers();
+
+        $userId = $this->seedStatusUser($u, 'active');
+        $dbVersion = $this->permissionsVersionOfId($userId);
+        // remove roles then user (no FK refs for this seeded user)
+        $this->testDb()->prepare('DELETE FROM user_roles WHERE user_id=?')->execute([$userId]);
+        $this->testDb()->prepare('DELETE FROM users WHERE id=?')->execute([$userId]);
+
+        $script = $this->tempFile('php');
+        file_put_contents($script, '<?php
+require ' . var_export(APP_ROOT . '/tests/bootstrap.php', true) . ';
+$_SESSION["user_id"] = ' . $userId . ';
+$_SESSION["user_roles"] = ["User"];
+$_SESSION["user_permissions"] = [];
+$_SESSION["permissions_version"] = ' . $dbVersion . ';
+$_SESSION["permissions_check_at"] = time();
+register_shutdown_function(function () {
+    echo "AFTER_USER_ID=" . ($_SESSION["user_id"] ?? "none") . PHP_EOL;
+});
+\\App\\Core\\Auth::invalidateSessionIfPermissionsChanged();
+echo "SURVIVED_DELETED";
+');
+        $res = $this->runCli([$script]);
+        $this->assertFalse(str_contains($res['stdout'], 'SURVIVED_DELETED'), 'deleted user session must be invalidated');
+        $this->assertStringContainsString('AFTER_USER_ID=none', $res['stdout']);
+    }
     public function testLegacySessionWithoutPermissionsVersionInvalidates(): void
     {
         $this->skipIfDbUnavailable();
