@@ -30,10 +30,52 @@ final class ReportExportService
 
     private function renderPdf(object $snapshot): string
     {
+        $data = $snapshot->snapshot_data;
+        $report = $data['report'] ?? [];
+        $records = $report['records'] ?? [];
+        $attachmentList = [];
+        foreach ($records as $record) {
+            $attachment = is_array($record) ? ($record['attachment'] ?? null) : ($record->attachment ?? null);
+            if (!empty($attachment) && is_array($attachment)) {
+                $attachmentList[] = $attachment;
+            }
+        }
+        $totalAttachments = count($attachmentList);
+
+        // Pass 1: summary only to get summary page count (for "صفحة N من M" within summary).
+        $summaryProbe = $this->createMpdf();
+        $summaryProbe->SetHTMLFooter($this->buildSummaryFooterHtml($snapshot, null));
+        $summaryProbe->WriteHTML($this->wrapDocument($this->buildStyles($this->getBrand()), $this->buildHtml($snapshot)));
+        $summaryPages = max(1, (int)$summaryProbe->page);
+
+        // Pass 2: final PDF
+        $mpdf = $this->createMpdf();
+        $mpdf->SetTitle('تقرير أداء موظف معتمد - ' . (string)($snapshot->report_number ?? ''));
+        $mpdf->SetAuthor('منصة البصمة');
+        $mpdf->SetCreator('منصة البصمة');
+
+        $mpdf->SetHTMLFooter($this->buildSummaryFooterHtml($snapshot, $summaryPages));
+        $mpdf->WriteHTML($this->wrapDocument($this->buildStyles($this->getBrand()), $this->buildHtml($snapshot)));
+
+        $attachmentIndex = 0;
+        foreach ($attachmentList as $attachment) {
+            $attachmentIndex++;
+            $attachment['index'] = $attachmentIndex;
+            $attachment['total'] = $totalAttachments;
+            $mpdf->AddPage(); // close previous page with previous footer
+            $mpdf->SetHTMLFooter($this->buildAttachmentFooterHtml($snapshot, $attachmentIndex, $totalAttachments));
+            $mpdf->WriteHTML($this->buildAttachmentHtml($attachment, $this->getBrand()));
+        }
+
+        return $mpdf->Output('', 'S');
+    }
+
+    private function createMpdf(): Mpdf
+    {
         $brand = $this->getBrand();
         $fontDir = dirname($brand['font']['regular']);
         if (!is_file($brand['font']['regular']) || !is_file($brand['font']['bold'])) {
-            throw new \RuntimeException('ملفات الخط العربي المطلوبة لتصدير PDF غير موجودة.');
+            throw new \RuntimeException('ملفات خط Tajawal المطلوبة لتصدير PDF غير موجودة.');
         }
 
         $mpdf = new Mpdf([
@@ -58,37 +100,7 @@ final class ReportExportService
             'margin_right' => 14,
         ]);
         $mpdf->SetDirectionality('rtl');
-        $mpdf->SetTitle('تقرير التقييم الشامل للموظف — ' . $snapshot->report_number);
-        $mpdf->SetAuthor('نظام تقييم أداء الموظفين');
-        $mpdf->SetCreator('نظام تقييم أداء الموظفين');
-
-        // التذييل يُثبَّت قبل كتابة أول صفحة ليظهر على جميع الصفحات بما فيها الأولى.
-        $mpdf->SetHTMLFooter($this->buildFooterHtml($snapshot));
-
-        $mpdf->WriteHTML($this->wrapDocument($this->buildStyles($brand), $this->buildHtml($snapshot)));
-
-        // Attachments (official documents)
-        $data = $snapshot->snapshot_data;
-        $report = $data['report'] ?? [];
-        $records = $report['records'] ?? [];
-        $attachmentList = [];
-        foreach ($records as $record) {
-            $attachment = is_array($record) ? ($record['attachment'] ?? null) : ($record->attachment ?? null);
-            if (!empty($attachment) && is_array($attachment)) {
-                $attachmentList[] = $attachment;
-            }
-        }
-        $totalAttachments = count($attachmentList);
-        $attachmentIndex = 0;
-        foreach ($attachmentList as $attachment) {
-            $attachmentIndex++;
-            $attachment['index'] = $attachmentIndex;
-            $attachment['total'] = $totalAttachments;
-            $mpdf->AddPage();
-            $mpdf->WriteHTML($this->buildAttachmentHtml($attachment, $brand));
-        }
-
-        return $mpdf->Output('', 'S');
+        return $mpdf;
     }
 
     private function renderXlsx(object $snapshot): string
@@ -147,57 +159,68 @@ final class ReportExportService
         $sheet->setCellValue("A{$row}", 'تاريخ الإنشاء');
         $this->setText($sheet, "B{$row}", $snapshot->created_at);
         $row++;
-
-        // Averages
-        $averages = $report['averages'];
-        $row++;
-        $sheet->setCellValue("A{$row}", 'المؤشر');
-        $sheet->setCellValue("B{$row}", 'المتوسط');
-        $sheet->setCellValue("C{$row}", 'التقدير');
-        $labels = [
-            'overall' => 'المتوسط العام',
-            'employee' => 'تقييم فردي عام',
-            'annual' => 'التقييم السنوي',
-            'periodic' => 'التقييم الدوري',
-            'course' => 'تقييمات الدورات',
-            'workshop' => 'تقييمات الورش',
-            'skill' => 'التقييمات المهارية',
-        ];
-        $row++;
-        foreach ($labels as $key => $label) {
-            // Snapshots issued before BUG-H do not carry every averages key: keep export tolerant.
-            $summary = $averages[$key] ?? [];
-            $average = $summary['average'] ?? null;
-            $this->setText($sheet, "A{$row}", $label);
-            if ($average === null) {
-                $this->setText($sheet, "B{$row}", '—');
-            } else {
-                $sheet->setCellValue("B{$row}", (float)$average);
-            }
-            $this->setText($sheet, "C{$row}", $summary['grade_label'] ?? '—');
+        // Sections grouped by template (per type)
+        $rendered = false;
+        $groupsSource = (is_array($report['groups'] ?? null) && $report['groups'] !== []) ? array_values($report['groups']) : $this->groupRecords($report['records'] ?? []);
+        foreach ($groupsSource as $bucket) {
+            if (empty($bucket['records'])) continue;
+            $rendered = true;
             $row++;
-        }
-
-        // Records
-        $row++;
-        foreach (['التاريخ', 'النوع', 'القالب', 'الدرجة / 100', 'التقدير'] as $column => $heading) {
-            $sheet->setCellValue([$column + 1, $row], $heading);
-        }
-        $row++;
-        foreach ($report['records'] as $record) {
-            $values = [
-                ['text', $this->recordValue($record, 'evaluation_date')],
-                ['text', $this->derivedTypeLabel($record)],
-                ['text', $this->recordValue($record, 'template_name')],
-                ['number', $this->getRecordScore($record)],
-                ['text', $this->recordValue($record, 'grade_label')],
-            ];
-            foreach ($values as $column => [$type, $value]) {
-                $coordinate = [$column + 1, $row];
-                if ($type === 'text') { $sheet->setCellValueExplicit($coordinate, (string)$value, DataType::TYPE_STRING); }
-                else { $sheet->setCellValue($coordinate, $value); }
-            }
+            $sheet->setCellValue("A{$row}", $bucket['title']);
+            $sheet->getStyle("A{$row}")->getFont()->setBold(true);
             $row++;
+            $templateGroups = $this->resolveTemplateGroups($bucket, is_array($report['records'] ?? null) ? $report['records'] : []);
+            $isProgram = in_array($bucket['key'], ['course','workshop'], true);
+            foreach ($templateGroups as $tg) {
+                $templateName = (string)($tg['template_name'] ?? 'نموذج غير محدد');
+                $records = is_array($tg['records'] ?? null) ? $tg['records'] : [];
+                $summary = is_array($tg['summary'] ?? null) ? $tg['summary'] : ['average'=>null,'grade_label'=>null,'scored_count'=>0];
+                $sheet->setCellValue("A{$row}", 'استمارة التقييم: ' . $templateName);
+                $sheet->getStyle("A{$row}")->getFont()->setBold(true);
+                $row++;
+                if ($isProgram) {
+                    $headers = [$bucket['key'] === 'course' ? 'اسم الدورة' : 'اسم ورشة العمل', 'تاريخ البدء', 'تاريخ الانتهاء', 'النتيجة', 'التقدير', 'ملاحظات ورأي المقيّم'];
+                } else {
+                    $headers = ['تاريخ التقييم', 'النتيجة', 'التقدير', 'ملاحظات ورأي المقيّم'];
+                }
+                foreach ($headers as $col => $h) { $sheet->setCellValue([$col+1,$row], $h); }
+                $row++;
+                foreach ($records as $rec) {
+                    $score = $this->getRecordScore($rec);
+                    if ($isProgram) {
+                        $values = [
+                            ['text', $this->recordValue($rec,'program_name','—')],
+                            ['text', $this->formatDate($this->recordValue($rec,'program_start_date',''))],
+                            ['text', $this->formatDate($this->recordValue($rec,'program_end_date',''))],
+                            ['text', ($score===null||$score==='') ? '—' : number_format((float)$score,2)],
+                            ['text', $this->recordValue($rec,'grade_label','—')],
+                            ['text', $this->recordValue($rec,'evaluator_notes','—')],
+                        ];
+                    } else {
+                        $values = [
+                            ['text', $this->formatDate($this->recordValue($rec,'evaluation_date',''))],
+                            ['text', ($score===null||$score==='') ? '—' : number_format((float)$score,2)],
+                            ['text', $this->recordValue($rec,'grade_label','—')],
+                            ['text', $this->recordValue($rec,'evaluator_notes','—')],
+                        ];
+                    }
+                    foreach ($values as $col => [$type,$value]) {
+                        $coord = [$col+1,$row];
+                        $sheet->setCellValueExplicit($coord, (string)$value, DataType::TYPE_STRING);
+                    }
+                    $row++;
+                }
+                $avg = $summary['average'] ?? null;
+                $grade = $summary['grade_label'] ?? '—';
+                $avgText = ($avg === null || $avg === '') ? '—' : number_format((float)$avg, 2);
+                $scored = (int)($summary['scored_count'] ?? 0);
+                $sheet->setCellValue("A{$row}", 'النتيجة النهائية: ' . $avgText . '     التقدير العام: ' . (string)$grade);
+                $sheet->getStyle("A{$row}")->getFont()->setBold(true);
+                $row += 2;
+            }
+        }
+        if (!$rendered) {
+            $row++; $sheet->setCellValue("A{$row}", 'لا توجد تقييمات مكتملة لهذا الموظف ضمن هذا التقرير.'); $row++;
         }
 
         // Signatures
@@ -342,13 +365,14 @@ final class ReportExportService
         $this->addDocxEmployeeBox($section, $employee);
 
         $rendered = false;
-        foreach ($this->groupRecords($records) as $bucket) {
-            if ($bucket['records'] === []) {
+        $groupsSource = (is_array($report['groups'] ?? null) && $report['groups'] !== []) ? array_values($report['groups']) : $this->groupRecords($records);
+        foreach ($groupsSource as $bucket) {
+            if (empty($bucket['records'])) {
                 continue;
             }
             $rendered = true;
-            $summary = $this->summarizeRecords($bucket['records'], $bucket['summary']);
-            $this->addDocxSection($section, $bucket['title'], $bucket['records'], $summary);
+            $templateGroups = $this->resolveTemplateGroups($bucket, is_array($records) ? $records : []);
+            $this->addDocxSection($section, $bucket['title'], $templateGroups, (string)$bucket['key']);
         }
 
         if (!$rendered) {
@@ -506,8 +530,7 @@ final class ReportExportService
             . '<table class="mast"><tr>'
             . '<td class="mast-emblem"><div class="emblem"><span class="emblem-inner">' . $emblem . '</span></div></td>'
             . '<td class="mast-title">'
-            . '<p class="company">اسم الشركة — وحدة الموارد البشرية</p>'
-            . '<p class="basmala">بسم الله الرحمن الرحيم</p>'
+. '<p class="basmala">بسم الله الرحمن الرحيم</p>'
             . '<h1 class="doc-title">تقرير التقييم الشامل للموظف</h1>'
             . '<div class="doc-employee">' . self::esc($identity) . '</div>'
             . '</td>'
@@ -542,8 +565,6 @@ final class ReportExportService
 
         $sectionNum = 0;
         $html = '<main class="doc-body">';
-
-        // 1) بيانات الموظف
         $html .= $this->buildSectionHeadHtml(++$sectionNum, 'بيانات الموظف');
         $html .= '<div class="program-card"><table class="prog"><tr>';
         foreach ($fields as [$label, $value, $icon]) {
@@ -552,27 +573,24 @@ final class ReportExportService
         }
         $html .= '</tr></table></div>';
 
-        // 2-6) Sections per type (web order)
-        $sectionNum = (int)$sectionNum;
         $rendered = false;
-        foreach ($this->groupRecords($records) as $bucket) {
-            if ($bucket['records'] === []) {
+        $groupsSource = (is_array($report['groups'] ?? null) && $report['groups'] !== []) ? array_values($report['groups']) : $this->groupRecords($records);
+        foreach ($groupsSource as $bucket) {
+            if (empty($bucket['records'])) {
                 continue;
             }
             $rendered = true;
             $sectionNum++;
-            $summary = $this->summarizeRecords($bucket['records'], $bucket['summary']);
-            $html .= $this->buildSectionHtml($sectionNum, $bucket['title'], $bucket['records'], $summary, $bucket['key']);
+            $templateGroups = $this->resolveTemplateGroups($bucket, is_array($records) ? $records : []);
+            $html .= $this->buildSectionHtml($sectionNum, $bucket['title'], $templateGroups, $bucket['key']);
         }
 
         if (!$rendered) {
-            $html .= '<div class="empty-state">لا توجد تقييمات مسجلة لهذا الموظف حتى الآن.</div>';
+            $html .= '<div class="empty-state">لا توجد تقييمات مكتملة لهذا الموظف ضمن هذا التقرير.</div>';
         }
 
-        // 7) التوقيعات
-        $html .= $this->buildSectionHeadHtml(++$sectionNum, 'التوقيعات والاعتماد');
+        $html .= $this->buildSectionHeadHtml(++$sectionNum, 'التوقيعات والاعتمادات');
         $html .= $this->buildSignaturesHtml();
-
         $html .= '</main>';
         return $html;
     }
@@ -682,6 +700,91 @@ final class ReportExportService
     /**
      * @return array<string, array{title:string, records:array, summary:?array}>
      */
+    /**
+     * Build template groups from flat records (backward-compatible for old snapshots).
+     * @param array $records
+     * @return array<int,array{template_id:?int,template_name:string,records:array,summary:array}>
+     */
+    private function buildTemplateGroupsForRecords(array $records): array
+    {
+        $buckets = [];
+        $order = [];
+        foreach ($records as $record) {
+            $templateId = $this->recordValue($record, 'template_id', null);
+            $templateId = ($templateId !== null && $templateId !== '' && (int)$templateId > 0) ? (int)$templateId : null;
+            $templateName = trim((string)$this->recordValue($record, 'template_name', ''));
+            if ($templateName === '') {
+                $templateName = 'نموذج غير محدد';
+            }
+            $key = $templateId !== null ? 'id:' . $templateId : 'name:' . mb_strtolower($templateName);
+            if (!isset($buckets[$key])) {
+                $buckets[$key] = [
+                    'template_id' => $templateId,
+                    'template_name' => $templateName,
+                    'records' => [],
+                ];
+                $order[] = $key;
+            }
+            $buckets[$key]['records'][] = $record;
+        }
+        $engine = new \App\Services\AveragesEngine();
+        $scale = $this->getCanonicalScale();
+        $result = [];
+        foreach ($order as $key) {
+            $bucket = $buckets[$key];
+            $objects = [];
+            foreach ($bucket['records'] as $r) {
+                if (is_array($r)) { $o = new \stdClass(); foreach ($r as $k=>$v) { $o->{$k}=$v; } $objects[]=$o; }
+                elseif (is_object($r)) { $objects[]=$r; }
+            }
+            $bucket['summary'] = $engine->summarize($objects, $scale);
+            $result[] = $bucket;
+        }
+        return $result;
+    }
+
+    /**
+     * Resolve template groups for a type bucket. Prefers new snapshot structure (record_indexes)
+     * and falls back to dynamic grouping from flat records.
+     */
+    private function resolveTemplateGroups(array $bucket, array $allRecords): array
+    {
+        $templateGroups = $bucket['template_groups'] ?? null;
+        if (is_array($templateGroups) && $templateGroups !== []) {
+            $out = [];
+            $engine = new \App\Services\AveragesEngine();
+            $scale = $this->getCanonicalScale();
+            foreach ($templateGroups as $tg) {
+                $recs = [];
+                $indexes = is_array($tg['record_indexes'] ?? null) ? $tg['record_indexes'] : [];
+                foreach ($indexes as $ix) {
+                    if (isset($allRecords[(int)$ix])) {
+                        $recs[] = $allRecords[(int)$ix];
+                    }
+                }
+                if (empty($recs) && !empty($tg['records']) && is_array($tg['records'])) {
+                    $recs = $tg['records'];
+                }
+                if (is_array($tg['summary'] ?? null)) {
+                    $summary = $tg['summary'];
+                } else {
+                    $objects = [];
+                    foreach ($recs as $r) { if (is_array($r)) { $o=new \stdClass(); foreach($r as $k=>$v){$o->{$k}=$v;} $objects[]=$o; } elseif(is_object($r)){ $objects[]=$r; } }
+                    $summary = $engine->summarize($objects, $scale);
+                }
+                $out[] = [
+                    'template_id' => isset($tg['template_id']) ? $tg['template_id'] : null,
+                    'template_name' => (string)($tg['template_name'] ?? 'نموذج غير محدد'),
+                    'records' => $recs,
+                    'summary' => $summary,
+                ];
+            }
+            if (!empty($out)) {
+                return $out;
+            }
+        }
+        return $this->buildTemplateGroupsForRecords($bucket['records'] ?? []);
+    }
     private function groupRecords(array $records): array
     {
         // نفس ترتيب وأسماء أقسام الويب: الدورات التدريبية، الورش، التقييمات المهارية، الفردية، السنوية
@@ -751,77 +854,79 @@ final class ReportExportService
         };
     }
 
-    private function buildSectionHtml(int $number, string $title, array $records, array $summary, string $type): string
+    private function buildSectionHtml(int $number, string $title, array $templateGroups, string $type): string
     {
-        $html = $this->buildSectionHeadHtml($number, $title)
-            . '<p class="section-count">عدد السجلات: (' . count($records) . ')</p>';
+        $html = $this->buildSectionHeadHtml($number, $title);
+        $isProgram = ($type === 'course' || $type === 'workshop');
 
-        $isSimple = ($type === 'course' || $type === 'workshop');
+        foreach ($templateGroups as $tg) {
+            $templateName = (string)($tg['template_name'] ?? 'نموذج غير محدد');
+            $records = is_array($tg['records'] ?? null) ? $tg['records'] : [];
+            $summary = is_array($tg['summary'] ?? null) ? $tg['summary'] : ['average' => null, 'grade_label' => null, 'scored_count' => 0];
+            $avg = $summary['average'] ?? null;
+            $grade = $summary['grade_label'] ?? '—';
+            $avgText = ($avg === null || $avg === '') ? '—' : number_format((float)$avg, 2);
+            $scored = (int)($summary['scored_count'] ?? 0);
 
-        $headers = $isSimple
-            ? ['الاسم', 'التاريخ', 'التقدير']
-            : ($type === 'annual' ? ['السنة', 'التقييم', 'الدرجة / 100', 'التقدير'] : ['التاريخ', 'التقييم', 'الدرجة / 100', 'التقدير']);
+            $html .= '<div class="template-block" style="margin:8px 0 14px;page-break-inside:avoid;">';
+            $html .= '<div class="template-title" style="font-size:11pt;font-weight:800;color:#163a5c;margin:0 0 6px;padding:6px 10px;background:#faf6f0;border:1px solid #eadfcb;border-right:4px solid #c5a880;">استمارة التقييم: ' . self::esc($templateName) . '</div>';
 
-        $html .= '<table class="data"><thead><tr>';
-        foreach ($headers as $h) {
-            $html .= '<th>' . self::esc($h) . '</th>';
-        }
-        $html .= '</tr></thead><tbody>';
-
-        $scoreOf = function (mixed $record) {
-            return $this->getRecordScore($record);
-        };
-
-        $rowCount = 0;
-        foreach (array_values($records) as $record) {
-            $rowCount++;
-            $score = $scoreOf($record);
-            $date = $this->formatDate($this->recordValue($record, 'evaluation_date', ''));
-            $label = $this->recordValue($record, 'grade_label', '—');
-            $scoreText = $score === null || $score === '' ? '—' : number_format((float)$score, 2);
-            $template = $this->recordValue($record, 'template_name', '—');
-
-            if ($isSimple) {
-                $html .= '<tr>'
-                    . '<td>' . self::esc($type === 'course'
-                        ? $this->recordValue($record, 'template_name', $this->recordValue($record, 'program_name', '—'))
-                        : $this->recordValue($record, 'template_name', $this->recordValue($record, 'program_name', '—'))) . '</td>'
-                    . '<td>' . self::esc($date) . '</td>'
-                    . '<td>' . self::esc($label) . '</td>'
-                    . '</tr>';
+            if ($isProgram) {
+                $nameHeader = $type === 'course' ? 'اسم الدورة' : 'اسم ورشة العمل';
+                $html .= '<table class="data"><thead><tr>'
+                    . '<th>' . self::esc($nameHeader) . '</th>'
+                    . '<th>تاريخ البدء</th><th>تاريخ الانتهاء</th><th>النتيجة</th><th>التقدير</th><th>ملاحظات ورأي المقيّم</th>'
+                    . '</tr></thead><tbody>';
+                foreach (array_values($records) as $record) {
+                    $score = $this->getRecordScore($record);
+                    $scoreText = $score === null || $score === '' ? '—' : number_format((float)$score, 2);
+                    $html .= '<tr>'
+                        . '<td>' . self::esc($this->recordValue($record, 'program_name', '—')) . '</td>'
+                        . '<td>' . self::esc($this->formatDate($this->recordValue($record, 'program_start_date', ''))) . '</td>'
+                        . '<td>' . self::esc($this->formatDate($this->recordValue($record, 'program_end_date', ''))) . '</td>'
+                        . '<td>' . self::esc($scoreText) . '</td>'
+                        . '<td>' . self::esc($this->recordValue($record, 'grade_label', '—')) . '</td>'
+                        . '<td style="text-align:right;white-space:pre-wrap">' . self::esc($this->recordValue($record, 'evaluator_notes', '—')) . '</td>'
+                        . '</tr>';
+                }
+                $html .= '<tr class="footer-row"><td colspan="6" style="padding:0;background:#fbf8f1;border-top:1px solid #c9b48a;">'
+                    . '<table style="width:100%;border-collapse:collapse;"><tr>'
+                    . '<td style="padding:8px 12px;border:0;width:50%;text-align:right;">'
+                    . '<span style="color:#4b5563;font-size:9pt;font-weight:700;">النتيجة النهائية: </span>'
+                    . '<span style="color:#0f2a44;font-size:13pt;font-weight:800;">' . self::esc($avgText) . '</span></td>'
+                    . '<td style="padding:8px 12px;border:0;border-right:1px solid #d8cdaf;width:50%;text-align:right;">'
+                    . '<span style="color:#4b5563;font-size:9pt;font-weight:700;">التقدير العام: </span>'
+                    . '<span style="color:#0f2a44;font-size:13pt;font-weight:800;">' . self::esc((string)$grade) . '</span>'
+                    . '</td></tr></table></td></tr>';
             } else {
-                $col1 = $type === 'annual' ? date('Y', strtotime((string)$this->recordValue($record, 'evaluation_date', ''))) : $date;
-                $html .= '<tr>'
-                    . '<td>' . self::esc($col1) . '</td>'
-                    . '<td>' . self::esc($template) . '</td>'
-                    . '<td>' . self::esc($scoreText) . '</td>'
-                    . '<td>' . self::esc($label) . '</td>'
-                    . '</tr>';
+                $html .= '<table class="data"><thead><tr>'
+                    . '<th>تاريخ التقييم</th><th>النتيجة</th><th>التقدير</th><th>ملاحظات ورأي المقيّم</th>'
+                    . '</tr></thead><tbody>';
+                foreach (array_values($records) as $record) {
+                    $score = $this->getRecordScore($record);
+                    $scoreText = $score === null || $score === '' ? '—' : number_format((float)$score, 2);
+                    $html .= '<tr>'
+                        . '<td>' . self::esc($this->formatDate($this->recordValue($record, 'evaluation_date', ''))) . '</td>'
+                        . '<td>' . self::esc($scoreText) . '</td>'
+                        . '<td>' . self::esc($this->recordValue($record, 'grade_label', '—')) . '</td>'
+                        . '<td style="text-align:right;white-space:pre-wrap">' . self::esc($this->recordValue($record, 'evaluator_notes', '—')) . '</td>'
+                        . '</tr>';
+                }
+                $html .= '<tr class="footer-row"><td colspan="4" style="padding:0;background:#fbf8f1;border-top:1px solid #c9b48a;">'
+                    . '<table style="width:100%;border-collapse:collapse;"><tr>'
+                    . '<td style="padding:8px 12px;border:0;width:50%;text-align:right;">'
+                    . '<span style="color:#4b5563;font-size:9pt;font-weight:700;">النتيجة النهائية: </span>'
+                    . '<span style="color:#0f2a44;font-size:13pt;font-weight:800;">' . self::esc($avgText) . '</span></td>'
+                    . '<td style="padding:8px 12px;border:0;border-right:1px solid #d8cdaf;width:50%;text-align:right;">'
+                    . '<span style="color:#4b5563;font-size:9pt;font-weight:700;">التقدير العام: </span>'
+                    . '<span style="color:#0f2a44;font-size:13pt;font-weight:800;">' . self::esc((string)$grade) . '</span>'
+                    . '</td></tr></table></td></tr>';
             }
+
+            $html .= '</tbody></table></div>';
         }
 
-        // footer-row
-        $average = $summary['average'];
-        $grade = $summary['grade_label'] ?? '—';
-        $averageText = $average === null ? '—' : number_format((float)$average, 2);
-        $colLabel = match ($type) {
-            'course'   => 'التقدير العام للدورات التدريبية',
-            'workshop' => 'التقدير العام للورش',
-            'skill'    => 'التقدير العام للتقييمات المهارية',
-            'individual', 'employee' => 'التقدير العام للتقييمات الفردية',
-            'annual'   => 'التقدير العام للتقييمات السنوية',
-            default    => 'التقدير العام',
-        };
-
-        if ($isSimple) {
-            $html .= '<tr class="footer-row"><td colspan="2">' . self::esc($colLabel) . '</td>'
-                . '<td class="center">' . self::esc($grade) . '</td></tr>';
-        } else {
-            $html .= '<tr class="footer-row"><td colspan="3">' . self::esc($colLabel) . '</td>'
-                . '<td class="center">' . self::esc($grade) . '</td></tr>';
-        }
-
-        return $html . '</tbody></table>';
+        return $html;
     }
 
     private function buildSignaturesHtml(): string
@@ -835,7 +940,27 @@ final class ReportExportService
         return $html . '</tbody></table>';
     }
 
-    private function buildFooterHtml(object $snapshot): string
+    private function buildSummaryFooterHtml(object $snapshot, ?int $summaryPages = null): string
+    {
+        $created = (string)($snapshot->created_at ?? date('Y-m-d H:i:s'));
+        $userId = (int)($snapshot->created_by_user_id ?? 0);
+        $reportNumber = $snapshot->report_number ?? '';
+        $date = substr($created, 0, 19);
+        $pageText = $summaryPages !== null
+            ? 'صفحة {PAGENO} من ' . $summaryPages
+            : 'صفحة {PAGENO} من {nbpg}';
+
+        return '<div style="font-family:cairo;font-size:8.5pt;color:#6b7280;border-top:0.8px solid #d6d9e0;padding-top:2mm;">'
+            . '<table style="width:100%;border-collapse:collapse;direction:rtl"><tr>'
+            . '<td style="width:33%;text-align:right;border:0;vertical-align:middle;">'
+            . '<span style="display:inline-block;width:4px;height:4px;background:#c5a880;border-radius:50%;vertical-align:middle;margin-left:4px;"></span>'
+            . 'وثيقة سرية — للاستخدام الداخلي فقط</td>'
+            . '<td style="width:34%;text-align:center;border:0;vertical-align:middle;">' . $pageText . '</td>'
+            . '<td style="width:33%;text-align:left;border:0;vertical-align:middle;direction:ltr;">رقم التقرير: ' . self::esc($reportNumber) . ' · مُنشئ #' . (int)$userId . ' · ' . self::esc($date) . '</td>'
+            . '</tr></table></div>';
+    }
+
+    private function buildAttachmentFooterHtml(object $snapshot, int $index, int $total): string
     {
         $created = (string)($snapshot->created_at ?? date('Y-m-d H:i:s'));
         $userId = (int)($snapshot->created_by_user_id ?? 0);
@@ -846,9 +971,9 @@ final class ReportExportService
             . '<table style="width:100%;border-collapse:collapse;direction:rtl"><tr>'
             . '<td style="width:33%;text-align:right;border:0;vertical-align:middle;">'
             . '<span style="display:inline-block;width:4px;height:4px;background:#c5a880;border-radius:50%;vertical-align:middle;margin-left:4px;"></span>'
-            . 'وثيقة رسمية — سرّي للاستخدام الداخلي فقط</td>'
-            . '<td style="width:34%;text-align:center;border:0;vertical-align:middle;">المستخدم: <strong style="color:#0f2a44;font-weight:800;border-bottom:2px solid #c5a880;">' . (int)$userId . '#</strong></td>'
-            . '<td style="width:33%;text-align:left;border:0;vertical-align:middle;direction:ltr;">رقم التقرير: ' . self::esc($reportNumber) . ' · ' . self::esc($date) . '</td>'
+            . 'وثيقة سرية — للاستخدام الداخلي فقط</td>'
+            . '<td style="width:34%;text-align:center;border:0;vertical-align:middle;">مرفق ' . $index . ' من ' . $total . '</td>'
+            . '<td style="width:33%;text-align:left;border:0;vertical-align:middle;direction:ltr;">رقم التقرير: ' . self::esc($reportNumber) . ' · مُنشئ #' . (int)$userId . ' · ' . self::esc($date) . '</td>'
             . '</tr></table></div>';
     }
 
@@ -938,12 +1063,16 @@ final class ReportExportService
         }
     }
 
-    private function addDocxSection($section, string $title, array $records, array $summary): void
+    private function addDocxSection($section, string $title, array $templateGroups, string $type): void
     {
-        $section->addTextBreak(1);
+        $section->addText('', [], ['spaceBefore' => 120, 'spaceAfter' => 0]);
 
         $heading = $section->addTable([
-            'width' => 100, 'unit' => 'pct', 'borderSize' => 0, 'cellMargin' => 50, 'bidiVisual' => true,
+            'borderSize' => 0,
+            'borderColor' => 'FFFFFF',
+            'cellMargin' => 60,
+            'alignment' => Jc::CENTER,
+            'bidiVisual' => true,
         ]);
         $heading->addRow();
         $heading->addCell(10100, ['bgColor' => '0c2823'])->addText(
@@ -952,68 +1081,81 @@ final class ReportExportService
             $this->docxParagraph(Jc::RIGHT, 0)
         );
 
-        $widths = [700, 1800, 3900, 1800, 1900];
-        $table = $section->addTable([
-            'width' => 100,
-            'unit' => 'pct',
-            'borderSize' => 4,
-            'borderColor' => 'e2ded4',
-            'cellMargin' => 50,
-            'bidiVisual' => true,
-        ]);
-        $table->addRow();
-        foreach (['#', 'التاريخ', 'البيان', 'الدرجة / 100', 'التقدير'] as $index => $headingText) {
-            $table->addCell($widths[$index], ['bgColor' => '0c2823'])->addText(
-                $headingText,
-                $this->docxFont(true, 9, '#ffffff'),
-                $this->docxParagraph($index === 0 || $index >= 3 ? Jc::CENTER : Jc::RIGHT, 0)
-            );
-        }
+        $isProgram = ($type === 'course' || $type === 'workshop');
+        foreach ($templateGroups as $tg) {
+            $templateName = (string)($tg['template_name'] ?? 'نموذج غير محدد');
+            $records = is_array($tg['records'] ?? null) ? $tg['records'] : [];
+            $summary = is_array($tg['summary'] ?? null) ? $tg['summary'] : ['average'=>null,'grade_label'=>null,'scored_count'=>0];
+            $avg = $summary['average'] ?? null;
+            $grade = $summary['grade_label'] ?? '—';
+            $avgText = ($avg === null || $avg === '') ? '—' : number_format((float)$avg, 2);
+            $scored = (int)($summary['scored_count'] ?? 0);
 
-        foreach (array_values($records) as $index => $record) {
-            $score = $this->getRecordScore($record);
-            $rowStyle = $index % 2 === 1 ? ['bgColor' => 'faf8f3'] : [];
+            $section->addText('استمارة التقييم: ' . $templateName, $this->docxFont(true, 10, '#163a5c'), $this->docxParagraph(Jc::RIGHT, 0));
+
+            $table = $section->addTable([
+                'borderSize' => 6,
+                'borderColor' => 'd7d7d7',
+                'cellMargin' => 55,
+                'alignment' => Jc::CENTER,
+                'bidiVisual' => true,
+            ]);
+
+            if ($isProgram) {
+                $headers = [$type === 'course' ? 'اسم الدورة' : 'اسم ورشة العمل', 'تاريخ البدء', 'تاريخ الانتهاء', 'النتيجة', 'التقدير', 'ملاحظات ورأي المقيّم'];
+                $widths = [2200, 1200, 1200, 900, 1000, 3600];
+            } else {
+                $headers = ['تاريخ التقييم', 'النتيجة', 'التقدير', 'ملاحظات ورأي المقيّم'];
+                $widths = [1800, 1200, 1400, 5700];
+            }
+
             $table->addRow();
-            $table->addCell($widths[0], $rowStyle)->addText((string)($index + 1), $this->docxFont(false, 9), $this->docxParagraph(Jc::CENTER, 0));
-            $table->addCell($widths[1], $rowStyle)->addText(
-                $this->formatDate($this->recordValue($record, 'evaluation_date')),
-                $this->docxFont(false, 9),
-                $this->docxParagraph(Jc::CENTER, 0)
-            );
-            $table->addCell($widths[2], $rowStyle)->addText(
-                (string)$this->recordValue($record, 'template_name', '—'),
-                $this->docxFont(false, 9),
+            foreach ($headers as $index => $header) {
+                $table->addCell($widths[$index], ['bgColor' => '0c2823'])->addText(
+                    $header,
+                    $this->docxFont(true, 9, '#ffffff'),
+                    $this->docxParagraph(Jc::CENTER, 0)
+                );
+            }
+
+            foreach (array_values($records) as $index => $record) {
+                $rowStyle = ['bgColor' => $index % 2 === 0 ? 'ffffff' : 'fafafa'];
+                $table->addRow();
+                if ($isProgram) {
+                    $values = [
+                        (string)$this->recordValue($record, 'program_name', '—'),
+                        $this->formatDate($this->recordValue($record, 'program_start_date', '')),
+                        $this->formatDate($this->recordValue($record, 'program_end_date', '')),
+                        ($this->getRecordScore($record) === null || $this->getRecordScore($record) === '') ? '—' : number_format((float)$this->getRecordScore($record), 2),
+                        (string)$this->recordValue($record, 'grade_label', '—'),
+                        (string)$this->recordValue($record, 'evaluator_notes', '—'),
+                    ];
+                } else {
+                    $values = [
+                        $this->formatDate($this->recordValue($record, 'evaluation_date', '')),
+                        ($this->getRecordScore($record) === null || $this->getRecordScore($record) === '') ? '—' : number_format((float)$this->getRecordScore($record), 2),
+                        (string)$this->recordValue($record, 'grade_label', '—'),
+                        (string)$this->recordValue($record, 'evaluator_notes', '—'),
+                    ];
+                }
+                foreach ($values as $i => $val) {
+                    $table->addCell($widths[$i], $rowStyle)->addText(
+                        $val,
+                        $this->docxFont(false, 9),
+                        $this->docxParagraph($i === count($values)-1 ? Jc::RIGHT : Jc::CENTER, 0)
+                    );
+                }
+            }
+
+            $goldRow = ['bgColor' => 'efe6d2'];
+            $table->addRow();
+            $span = count($widths);
+            $table->addCell(array_sum($widths), $goldRow + ['gridSpan' => $span])->addText(
+                'النتيجة النهائية: ' . $avgText . '     التقدير العام: ' . (string)$grade,
+                $this->docxFont(true, 9.5, '#0c2823'),
                 $this->docxParagraph(Jc::RIGHT, 0)
             );
-            $table->addCell($widths[3], $rowStyle)->addText(
-                $score === null ? '—' : number_format((float)$score, 2),
-                $this->docxFont(false, 9),
-                $this->docxParagraph(Jc::CENTER, 0)
-            );
-            $table->addCell($widths[4], $rowStyle)->addText(
-                (string)$this->recordValue($record, 'grade_label', '—'),
-                $this->docxFont(false, 9),
-                $this->docxParagraph(Jc::CENTER, 0)
-            );
         }
-
-        $goldRow = ['bgColor' => 'c8943f'];
-        $table->addRow();
-        $table->addCell(6400, $goldRow + ['gridSpan' => 3])->addText(
-            'التقدير العام',
-            $this->docxFont(true, 9.5, '#0c2823'),
-            $this->docxParagraph(Jc::RIGHT, 0)
-        );
-        $table->addCell($widths[3], $goldRow)->addText(
-            $summary['average'] === null ? '—' : number_format((float)$summary['average'], 2),
-            $this->docxFont(true, 9.5, '#0c2823'),
-            $this->docxParagraph(Jc::CENTER, 0)
-        );
-        $table->addCell($widths[4], $goldRow)->addText(
-            (string)($summary['grade_label'] ?? '—'),
-            $this->docxFont(true, 9.5, '#0c2823'),
-            $this->docxParagraph(Jc::CENTER, 0)
-        );
     }
 
     private function addDocxSignatures($section, array $brand): void
@@ -1268,22 +1410,24 @@ final class ReportExportService
 
         $html = '<style>'
             . '.attach-page{background:#ffffff;border:1px solid ' . $border . ';border-radius:3px;}'
-            . '.top-rule{width:100%;border-collapse:collapse;margin-bottom:0}'
-            . '.top-rule td{border:0;padding:0;height:4px;line-height:0}'
-            . '.rule-navy{background:' . $navy . ';width:38%}'
-            . '.rule-gold{background:' . $gold . ';width:24%}'
-            . 'table.attachment-head{width:100%;border-collapse:collapse}'
-            . 'table.attachment-head td{border:0;padding:1.8mm 4mm;vertical-align:middle}'
-            . '.emblem{border:2.5px solid ' . $gold . ';border-radius:50%;width:18mm;height:18mm;background:#ffffff;text-align:center;display:inline-block}'
-            . '.emblem-inner{margin-top:3mm;display:inline-block}'
-            . 'td.ah-emblem{width:20mm;text-align:center;vertical-align:middle}'
-            . 'td.ah-title{width:auto;text-align:center;vertical-align:middle}'
+            . '.top-rule{width:100%;border-collapse:collapse;margin:0;table-layout:fixed;}'
+            . '.top-rule td{border:0;padding:0;height:4px;line-height:0;font-size:0;}'
+            . '.rule-navy{background:' . $navy . ';width:33.33%;}'
+            . '.rule-gold{background:' . $gold . ';width:33.34%;}'
+            . 'table.attachment-head{width:100%;border-collapse:collapse;table-layout:fixed;margin:0 0 0 0;border-bottom:0;}'
+            . 'table.attachment-head td{border:0;padding:3mm 3mm;vertical-align:middle;}'
+            . '.emblem{border:0;border-radius:0;width:16mm;height:16mm;background:#ffffff;text-align:center;display:inline-block;margin:0 auto;}'
+            . '.emblem-inner{margin-top:2.5mm;display:inline-block;}'
+            . 'td.ah-emblem{width:18%;text-align:center;vertical-align:middle;padding:3mm 2mm;}'
+            . 'td.ah-title{width:52%;text-align:center;vertical-align:middle;padding:3mm 3mm;}'
             . '.company{font-size:9px;color:' . $muted . ';margin:0}'
-            . '.basmala{font-size:9.5px;color:#2d3a4f;margin:0;font-weight:normal}'
-            . '.doc-title{font-size:12.5px;font-weight:800;color:' . $navy . ';margin:0;line-height:1.3;border-bottom:2px solid ' . $gold . ';display:inline-block;padding:0 10pt 2px 10pt}'
-            . 'td.ah-meta{width:32mm;text-align:right;background:#f8fafc;border:1px solid ' . $borderLight . ';border-radius:6px;font-size:9pt;line-height:1.5;color:#334155;padding:3mm 2.5mm}'
-            . '.meta-strong{color:' . $navy . ';font-weight:700}'
-            . '.meta-div{border-top:1px dashed #d6d9e0;margin:2px 0;height:0}'
+            . '.basmala{font-size:9.5pt;color:#2d3a4f;margin:0 0 1mm 0;font-weight:400;line-height:1.6;}'
+            . '.doc-title{font-size:13.5px;font-weight:800;color:' . $navy . ';margin:0;line-height:1.4;border-bottom:2px solid ' . $gold . ';display:inline-block;padding:0 10pt 2px 10pt;}'
+            . 'td.ah-meta{width:30%;text-align:right;vertical-align:middle;background:#fbfcfd;border:1px solid #dbe2ea;font-size:8.5pt;line-height:1.9;color:#334155;padding:3mm 3mm;}'
+            . '.meta-row{margin:0;padding:0;}'
+            . '.meta-strong{color:' . $navy . ';font-weight:700;display:inline-block;min-width:18mm;}'
+            . '.meta-div{border-top:1px solid #d7dde5;margin:1.8mm 0;height:0;line-height:0;font-size:0;}'
+            . '.meta-ref{margin:0;padding:0;}'
             . '.attach-section-head{border-bottom:2px solid ' . $navy . ';padding:5px 0 4px 0;margin:6px 0 5px 0;page-break-inside:avoid}'
             . '.attach-section-num{display:inline-block;background:' . $navy . ';color:#ffffff;border-radius:50%;width:13pt;height:13pt;line-height:13pt;text-align:center;font-weight:800;font-size:10pt;margin-left:3mm;vertical-align:middle}'
             . '.attach-section-title{font-size:11px;font-weight:800;color:' . $navy . ';display:inline-block;vertical-align:middle}'
@@ -1291,6 +1435,14 @@ final class ReportExportService
             . '.program-card{background:#fffbf3;border:2px solid ' . $gold . ';border-radius:10px;overflow:hidden;margin-bottom:8px;page-break-inside:avoid}'
             . '.program-card-head{background:linear-gradient(135deg,' . $navy . ' 0%,' . $navyLight . ' 100%);color:#ffffff;padding:2.5mm 4mm}'
             . '.program-card-head h3{font-size:10pt;font-weight:800;color:#ffffff;margin:0}'
+            . 'table.info-flat{width:100%;border-collapse:collapse;table-layout:fixed;font-size:9.5px;border:1px solid #d8c9a8;background:#fffdf8;margin-bottom:2px;}'
+            . 'table.info-flat th,table.info-flat td{padding:2.2mm 2.5mm;border:1px solid #eadfcb;vertical-align:middle;}'
+            . 'table.info-flat th{background:#f8f1e3;color:' . $navy . ';font-weight:700;width:11%;white-space:nowrap;text-align:right;}'
+            . 'table.info-flat td{color:' . $text . ';font-weight:600;width:14%;text-align:right;background:#fffdfa;}'
+            . 'table.program-flat{width:100%;border-collapse:collapse;table-layout:fixed;font-size:9.5px;border:1px solid #c5a880;background:#fffaf2;margin-bottom:2px;}'
+            . 'table.program-flat th,table.program-flat td{padding:2mm 2.2mm;border:1px solid #eadfcb;vertical-align:middle;}'
+            . 'table.program-flat th{background:#fbf3e7;color:#6b5a3a;font-weight:700;width:11%;white-space:nowrap;text-align:right;}'
+            . 'table.program-flat td{color:' . $text . ';font-weight:600;width:22%;text-align:right;background:#fffdf9;}'
             . 'table.prog{width:100%;border-collapse:collapse}'
             . 'table.prog td{text-align:center;vertical-align:middle;padding:2.5mm 2mm;border-left:1px solid #f1f3f5}'
             . 'table.prog td:last-child{border-left:none}'
@@ -1320,63 +1472,67 @@ final class ReportExportService
             . '.evaluator-notes-text{font-size:10pt;line-height:1.75;color:#1a2332;white-space:pre-wrap}'
             . '.value-plain{color:#1a2332;font-size:9.5pt;line-height:1.3;display:inline-block;text-align:right;width:100%}'
             // بيانات القائم بالتقييم
-            . 'table.evaluator{width:100%;border-collapse:collapse;margin-top:4mm}'
-            . 'table.evaluator td{width:33.33%;text-align:center;padding:2mm 2mm;background:#f8fafc;border:1px solid ' . $borderLight . ';border-radius:6px;vertical-align:middle}'
-            . '.eval-lbl{font-size:8px;font-weight:700;color:' . $muted . ';letter-spacing:0.4px}'
-            . '.eval-val{font-size:11px;font-weight:700;color:' . $navy . ';display:block;margin-top:1px}'
+            . 'table.evaluator{width:100%;border-collapse:separate;border-spacing:2mm 0;table-layout:fixed;margin-top:2mm;}'
+            . 'table.evaluator td{width:33.33%;text-align:center;padding:2.5mm 2mm;background:#fbfcfd;border:1px solid #d8dee6;vertical-align:middle;}'
+            . '.eval-lbl{font-size:8px;font-weight:700;color:' . $muted . ';letter-spacing:0.3px;display:block;margin-top:1px;}'
+            . '.eval-val{font-size:11px;font-weight:700;color:' . $navy . ';display:block;margin-top:1mm;}'
             // التوقيع
-            . 'table.signature-area{width:100%;border-collapse:collapse;margin-top:4mm;padding-top:2mm;border-top:1px dashed ' . $border . ';page-break-inside:avoid}'
-            . 'table.signature-area td{width:33.33%;text-align:center;vertical-align:bottom;padding:2.5mm 6mm;border:1px dashed ' . $border . ';border-radius:8px;background:#fafbfc;min-height:14mm;page-break-inside:avoid}'
-            . '.sig-line{border-top:1px solid ' . $navy . ';width:85%;margin:0 auto;padding-top:2mm;font-size:10pt;color:' . $navy . ';font-weight:700}'
-            . '.sig-sub{font-size:8.5pt;color:' . $muted . ';min-height:1em;margin-top:2px}'
+            . 'table.signature-area{width:100%;border-collapse:separate;border-spacing:2mm 0;table-layout:fixed;margin-top:3mm;page-break-inside:avoid;}'
+            . 'table.signature-area td{width:33.33%;text-align:center;vertical-align:bottom;padding:3mm 4mm;border:1px solid #d8dee6;background:#fbfcfd;page-break-inside:avoid;}'
+            . '.sig-line{border-top:1px solid #94a3b8;width:85%;margin:8mm auto 0 auto;padding-top:2mm;font-size:9.5pt;color:' . $navy . ';font-weight:700;}'
+            . '.sig-sub{font-size:8.5pt;color:' . $muted . ';min-height:4mm;margin-top:1.5mm;}'
             . '</style>'
             . '<div class="attach-page">'
-            . '<table class="top-rule"><tr><td class="rule-navy"></td><td class="rule-gold"></td><td class="rule-navy"></td></tr></table>'
-            . '<div class="attach-band" style="background:' . $navy . ';color:#ffffff;padding:2.5mm 6mm;text-align:center;border-bottom:2px solid ' . $gold . ';"><span class="attach-title" style="font-size:12px;font-weight:800;color:#ffffff">مرفق ' . $attachment['index'] . ' من ' . $attachment['total'] . '</span></div>';
+            . '<table class="top-rule" dir="rtl"><tr><td class="rule-navy"></td><td class="rule-gold"></td><td class="rule-navy"></td></tr></table>';
 
         // — الترويسة
         $documentTitle = htmlspecialchars($template['template_name'] ?? 'وثيقة التقييم');
-        $html .= '<table class="attachment-head"><tr>'
-            . '<td class="ah-emblem"><div class="emblem"><span class="emblem-inner">' . $emblem . '</span></div></td>'
-            . '<td class="ah-title"><p class="company">اسم الشركة — وحدة الموارد البشرية</p><p class="basmala">بسم الله الرحمن الرحيم</p><h1 class="doc-title">' . $documentTitle . '</h1></td>'
-            . '<td class="ah-meta"><div class="meta-row"><span class="meta-strong">التاريخ:</span> ' . self::esc($dates['gregorian']) . '</div>'
-            . '<div class="meta-row"><span class="meta-strong">الموافق:</span> ' . self::esc($dates['hijri']) . '</div>'
+        $evalNum = str_pad((string)(int)($evaluation->id ?? 0), 5, '0', STR_PAD_LEFT);
+        $html .= '<table class="attachment-head" dir="rtl"><tr>'
+            . '<td class="ah-emblem" style="width:18%;text-align:center;vertical-align:middle;"><div class="emblem"><span class="emblem-inner">' . $emblem . '</span></div></td>'
+            . '<td class="ah-title" style="width:52%;text-align:center;vertical-align:middle;"><p class="basmala">بسم الله الرحمن الرحيم</p><h1 class="doc-title">' . $documentTitle . '</h1></td>'
+            . '<td class="ah-meta" style="width:30%;text-align:right;vertical-align:middle;">'
+            . '<div class="meta-row"><span class="meta-strong">التاريخ الميلادي:</span> <span dir="ltr" style="unicode-bidi:embed;">' . self::esc($dates['gregorian']) . '</span></div>'
+            . '<div class="meta-row"><span class="meta-strong">التاريخ الهجري:</span> <span dir="ltr" style="unicode-bidi:embed;">' . self::esc($dates['hijri']) . '</span></div>'
             . '<div class="meta-row"><span class="meta-strong">اليوم:</span> ' . self::esc($dates['day']) . '</div>'
             . '<div class="meta-div"></div>'
-            . '<div class="meta-ref" style="font-size:8.5px;color:#64748b;padding-top:1mm"><span class="ref-hash" style="color:' . $gold . ';font-weight:bold">#</span> <span class="ref-num" style="font-weight:800;color:' . $navy . '">تقرير #' . (int)($evaluation->id ?? 0) . '</span></div>'
-            . '</td></tr></table>';
+            . '<div class="meta-ref"><span class="meta-strong">تقييم:</span> <span dir="ltr" style="unicode-bidi:embed;font-weight:800;color:' . $navy . ';">#' . $evalNum . '</span></div>'
+            . '</td></tr></table>'
+            . '<table style="width:100%;border-collapse:collapse;margin:1.5mm 0 4mm 0;table-layout:fixed;"><tr>'
+            . '<td style="width:36%;border-bottom:1px solid ' . $borderLight . ';height:1px;line-height:0;font-size:0;padding:0;"></td>'
+            . '<td style="width:28%;border-bottom:2px solid ' . $gold . ';height:1px;line-height:0;font-size:0;padding:0;"></td>'
+            . '<td style="width:36%;border-bottom:1px solid ' . $borderLight . ';height:1px;line-height:0;font-size:0;padding:0;"></td>'
+            . '</tr></table>';
 
-        // 1) بيانات الموظف — بطاقة ذهبية 2×2
+        // 1) بيانات الموظف — صف مضغوط (4 أعمدة)
         if ($employee) {
             $html .= $this->buildAttachSectionHead(1, 'بيانات الموظف');
-            $html .= '<div class="program-card"><table class="prog"><tr>'
-                . '<td><span class="prog-icon">' . $iconUser . '</span><span class="prog-lbl">الاسم</span><span class="prog-val">' . self::esc($employee->full_name ?? '—') . '</span></td>'
-                . '<td><span class="prog-icon">' . $iconHash . '</span><span class="prog-lbl">الرقم الوظيفي</span><span class="prog-val">' . self::esc($employee->emp_code ?? '—') . '</span></td>'
-                . '</tr><tr>'
-                . '<td><span class="prog-icon">' . $iconBuilding . '</span><span class="prog-lbl">الفرع</span><span class="prog-val">' . self::esc($employee->branch_name ?? '—') . '</span></td>'
-                . '<td><span class="prog-icon">' . $iconSitemap . '</span><span class="prog-lbl">القسم</span><span class="prog-val">' . self::esc($employee->department_name ?? '—') . '</span></td>'
-                . '</tr></table></div>';
+            $html .= '<table class="info-flat"><tr>'
+                . '<th>اسم الموظف</th><td>' . self::esc($employee->full_name ?? '—') . '</td>'
+                . '<th>الرقم الوظيفي</th><td>' . self::esc($employee->emp_code ?? '—') . '</td>'
+                . '<th>الفرع</th><td>' . self::esc($employee->branch_name ?? '—') . '</td>'
+                . '<th>القسم</th><td>' . self::esc($employee->department_name ?? '—') . '</td>'
+                . '</tr></table>';
         }
-
-        // 2) بيانات البرنامج التدريبي (if)
+        // 2) بيانات البرنامج التدريبي (جدول مسطح مضغوط)
         $sectionNum = 1;
         $hasProgram = !empty($program);
         if ($hasProgram) {
             $sectionNum = 2;
-            $progIcon = self::inlineFileSvg(($program->type ?? '') === 'workshop' ? 'chalkboard.svg' : 'graduation-cap.svg', '#ffffff', 16);
-            $progTypeLabel = ($program->type ?? '') === 'workshop' ? 'الورشة التدريبية' : 'الدورة التدريبية';
+            $progTypeLabel = ($program->type ?? '') === 'workshop' ? 'ورشة تدريبية' : 'دورة تدريبية';
+            $programDates = !empty($program->start_date)
+                ? date('Y/m/d', strtotime($program->start_date)) . ' → ' . (!empty($program->end_date) ? date('Y/m/d', strtotime($program->end_date)) : '—')
+                : '—';
             $html .= $this->buildAttachSectionHead(2, 'بيانات البرنامج التدريبي');
-            $html .= '<div class="program-card"><div class="program-card-head"><h3>' . $progIcon . ' ' . $progTypeLabel . '</h3></div>'
-                . '<table class="prog"><tr>'
-                . '<td><span class="prog-icon">' . $iconBook . '</span><span class="prog-lbl">عنوان البرنامج</span><span class="prog-val" style="font-size:11px">' . self::esc($program->title ?? '—') . '</span></td>'
-                . '<td><span class="prog-icon">' . $iconCalendar . '</span><span class="prog-lbl">تاريخ البرنامج</span><span class="prog-val" style="font-size:11px">' . (!empty($program->start_date) ? date('Y/m/d', strtotime($program->start_date)) . ' → ' . (!empty($program->end_date) ? date('Y/m/d', strtotime($program->end_date)) : '—') : '—') . '</span></td>'
+            $html .= '<table class="program-flat"><tr>'
+                . '<th>عنوان البرنامج</th><td>' . self::esc($program->title ?? '—') . '</td>'
+                . '<th>النوع</th><td>' . self::esc($progTypeLabel) . '</td>'
+                . '<th>الفترة</th><td>' . self::esc($programDates) . '</td>'
                 . '</tr><tr>'
-                . '<td><span class="prog-icon">' . $iconBuilding . '</span><span class="prog-lbl">الفرع المنفّذ</span><span class="prog-val">' . self::esc($program->branch_name ?? '—') . '</span></td>'
-                . '<td><span class="prog-icon">' . $iconUsers . '</span><span class="prog-lbl">القسم المنفّذ</span><span class="prog-val">' . self::esc($program->department_name ?? '—') . '</span></td>'
-                . '</tr><tr>'
-                . '<td><span class="prog-icon">' . $iconUserTie . '</span><span class="prog-lbl">المسؤول</span><span class="prog-val">' . self::esc($program->responsible_person ?? '—') . '</span></td>'
-                . '<td><span class="prog-icon">' . $iconTag . '</span><span class="prog-lbl">نوع البرنامج</span><span class="prog-val">' . (($program->type ?? '') === 'workshop' ? 'ورشة' : 'دورة') . '</span></td>'
-                . '</tr></table></div>';
+                . '<th>الفرع المنفّذ</th><td>' . self::esc($program->branch_name ?? '—') . '</td>'
+                . '<th>القسم المنفّذ</th><td>' . self::esc($program->department_name ?? '—') . '</td>'
+                . '<th>المسؤول</th><td>' . self::esc($program->responsible_person ?? '—') . '</td>'
+                . '</tr></table>';
         }
 
         // 3) معايير التقييم — النمط الوصفي (موظف داخل دورة) يُلغي عمود «ملاحظات» ويوسع «الوصف» للمساحة الكاملة
@@ -1389,7 +1545,12 @@ final class ReportExportService
             : '<th style="width:42%;text-align:right">عنصر التقييم</th><th style="width:20%">' . $descHeader . '</th><th style="width:38%">ملاحظات</th>';
         foreach (($template['criteria'] ?? []) as $criterion) {
             $criteriaCount = count($criterion['sections']);
-            $html .= '<div class="criterion-card"><div class="criterion-head"><h3>' . self::inlineFileSvg('list-check', '#ffffff', 16) . ' ' . self::esc($criterion['criterion_name'] ?? '') . '</h3><span class="count">' . (int)$criteriaCount . ' بنود</span></div>'
+            $html .= '<div class="criterion-card">'
+                . '<table class="criterion-head" dir="rtl" style="width:100%;border-collapse:collapse;background:' . $navy . ';"><tr>'
+                . '<td style="padding:2.2mm 4mm;text-align:right;vertical-align:middle;border:0;">'
+                . '<span style="font-size:10pt;font-weight:800;color:#ffffff;line-height:1.4;">' . self::inlineFileSvg('list-check', '#ffffff', 16) . ' ' . self::esc($criterion['criterion_name'] ?? '') . '</span>'
+                . '</td>'
+                . '</tr></table>'
                 . '<table class="eval-table"><thead><tr>' . $tableHead . '</tr></thead><tbody>';
             foreach (($criterion['sections'] ?? []) as $section) {
                 $sid = (int)($section['id'] ?? 0);

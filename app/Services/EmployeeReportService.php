@@ -21,14 +21,19 @@ class EmployeeReportService
     public function getProfileReport(int $employeeId): array
     {
         if ($employeeId < 1) {
-            throw new InvalidArgumentException('معرّف الموظف غير صالح.');
+            throw new InvalidArgumentException('Invalid employee id.');
         }
 
         $this->db->query(
             "SELECT e.id, e.evaluation_type, e.evaluation_date, e.status,
                     e.final_score, e.final_grade_label, e.final_grade_value,
-                    e.context_type, e.context_id, tp.title AS program_name,
-                    t.template_name, t.target_type
+                    e.context_type, e.context_id,
+                    tp.title AS program_name,
+                    tp.start_date AS program_start_date,
+                    tp.end_date AS program_end_date,
+                    e.template_id,
+                    t.template_name, t.target_type,
+                    e.notes AS evaluator_notes
              FROM evaluations e
              LEFT JOIN form_templates t ON t.id = e.template_id
              LEFT JOIN training_programs tp ON tp.id = e.context_id
@@ -42,14 +47,27 @@ class EmployeeReportService
         $scale = $this->getCanonicalScale();
 
         foreach ($records as $record) {
+            $record->template_id = isset($record->template_id) && $record->template_id !== null
+                ? (int)$record->template_id
+                : null;
+            $record->template_name = (isset($record->template_name) && trim((string)$record->template_name) !== '')
+                ? (string)$record->template_name
+                : null;
+            $record->program_start_date = (isset($record->program_start_date) && (string)$record->program_start_date !== '')
+                ? (string)$record->program_start_date
+                : null;
+            $record->program_end_date = (isset($record->program_end_date) && (string)$record->program_end_date !== '')
+                ? (string)$record->program_end_date
+                : null;
+            $record->evaluator_notes = (isset($record->evaluator_notes) && trim((string)$record->evaluator_notes) !== '')
+                ? (string)$record->evaluator_notes
+                : null;
+
             $record->grade_value = $record->final_grade_value !== null
                 ? (float)$record->final_grade_value
                 : $this->averagesEngine->gradeValueForScore($record->final_score, $scale);
             $record->grade_label = $record->final_grade_label
                 ?: $this->averagesEngine->gradeLabelForScore($record->final_score, $scale);
-            // CD-040.6 (a2'): derive type from target_type (not raw evaluation_type).
-            // evaluations.evaluation_type is LEGACY FALLBACK only.
-            // BUG-H: target_type='employee' is its own type (تقييم فردي عام), never "annual".
             $targetType = $record->target_type ?? null;
             if ($targetType === 'employee') {
                 $derivedType = 'employee';
@@ -67,7 +85,6 @@ class EmployeeReportService
         }
 
         $averages = [];
-        // BUG-H: "employee" (فردي عام) is a first-class type, calculated separately from annual/periodic.
         foreach (['overall', 'employee', 'annual', 'periodic', 'course', 'workshop', 'skill'] as $type) {
             $matchingRecords = $type === 'overall'
                 ? $records
@@ -78,8 +95,36 @@ class EmployeeReportService
             $averages[$type] = $this->averagesEngine->summarize($matchingRecords, $scale);
         }
 
+        $typeMeta = [
+            'course'   => ['key' => 'course',   'title' => 'تقييمات الدورات التدريبية'],
+            'workshop' => ['key' => 'workshop', 'title' => 'ورش العمل'],
+            'skill'    => ['key' => 'skill',    'title' => 'التقييمات المهارية'],
+            'employee' => ['key' => 'employee', 'title' => 'التقييمات الفردية'],
+            'annual'   => ['key' => 'annual',   'title' => 'التقييمات السنوية'],
+            'periodic' => ['key' => 'periodic', 'title' => 'التقييمات الدورية'],
+        ];
+
+        $groups = [];
+        foreach ($typeMeta as $type => $meta) {
+            $matchingIndexes = [];
+            foreach ($records as $idx => $record) {
+                if (($record->evaluation_type ?? null) === $type) {
+                    $matchingIndexes[] = $idx;
+                }
+            }
+            $matchingRecords = array_map(static fn(int $i) => $records[$i], $matchingIndexes);
+            $groups[$type] = [
+                'key' => $meta['key'],
+                'title' => $meta['title'],
+                'records' => $matchingRecords,
+                'summary' => $averages[$type] ?? $this->averagesEngine->summarize([], $scale),
+                'template_groups' => $this->buildTemplateGroups($matchingIndexes, $records, $scale),
+            ];
+        }
+
         return [
             'records' => $records,
+            'groups' => $groups,
             'averages' => $averages,
             'yearly' => $this->averagesEngine->summarizeByYear($records, $scale),
             'grading_scale_available' => $scale !== [],
@@ -90,7 +135,52 @@ class EmployeeReportService
         ];
     }
 
+    /**
+     * Build per-template groups for a type. Stores record_indexes only (no record duplication)
+     * to prevent snapshot_json bloat.
+     *
+     * @param int[] $recordIndexes
+     * @param object[] $allRecords
+     * @param object[] $scale
+     * @return array<int, array{template_id:?int,template_name:string,record_indexes:int[],summary:array}>
+     */
+    private function buildTemplateGroups(array $recordIndexes, array $allRecords, array $scale): array
+    {
+        $buckets = [];
+        $order = [];
+        foreach ($recordIndexes as $idx) {
+            $record = $allRecords[$idx] ?? null;
+            if (!$record) {
+                continue;
+            }
+            $templateId = isset($record->template_id) && $record->template_id !== null ? (int)$record->template_id : 0;
+            $templateName = (isset($record->template_name) && trim((string)$record->template_name) !== '')
+                ? trim((string)$record->template_name)
+                : 'نموذج غير محدد';
+            $key = $templateId > 0 ? 'id:' . $templateId : 'name:' . mb_strtolower($templateName);
+            if (!isset($buckets[$key])) {
+                $buckets[$key] = [
+                    'template_id' => $templateId > 0 ? $templateId : null,
+                    'template_name' => $templateName,
+                    'record_indexes' => [],
+                ];
+                $order[] = $key;
+            }
+            $buckets[$key]['record_indexes'][] = $idx;
+        }
+
+        $result = [];
+        foreach ($order as $key) {
+            $bucket = $buckets[$key];
+            $templateRecords = array_map(static fn(int $i) => $allRecords[$i], $bucket['record_indexes']);
+            $bucket['summary'] = $this->averagesEngine->summarize($templateRecords, $scale);
+            $result[] = $bucket;
+        }
+        return $result;
+    }
+
     private function getCanonicalScale(): array
+
     {
         $this->db->query(
             'SELECT grade_label, min_value, max_value, numeric_value

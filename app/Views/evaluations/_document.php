@@ -36,20 +36,16 @@ require APP_ROOT . '/app/Views/evaluations/_result_data.php';
   <header class="doc-header">
     <div class="header-emblem"><i class="<?php echo $typeInfo[2]; ?>"></i></div>
     <div class="header-titles">
-      <p class="company">اسم الشركة — وحدة الموارد البشرية</p>
-      <p class="basmala">بسم الله الرحمن الرحيم</p>
+<p class="basmala">بسم الله الرحمن الرحيم</p>
       <h1 class="doc-title"><?php echo htmlspecialchars($template['template_name'] ?? ''); ?></h1>
     </div>
     <div class="header-meta">
-      <p><strong>التاريخ:</strong> <?php echo date('Y/m/d', strtotime($evaluation->evaluation_date)); ?></p>
+      <p><span class="label">التاريخ الميلادي:</span> <span class="value"><?php echo date('Y/m/d', strtotime($evaluation->evaluation_date)); ?></span></p>
       <?php if (!empty($hijriDate)): ?>
-        <p><strong>الموافق:</strong> <?php echo "{$hijriDate->day} {$hijriDate->month_name} {$hijriDate->year}"; ?></p>
-        <p><strong>اليوم:</strong> <?php echo htmlspecialchars($hijriDate->weekday); ?></p>
-      <?php else: ?>
-        <p><strong>الموظف:</strong> <?php echo htmlspecialchars($employee->full_name ?? $evaluation->evaluated_name ?? '—'); ?></p>
-        <p><strong>الرقم:</strong> <?php echo htmlspecialchars($employee->emp_code ?? $evaluation->evaluated_code ?? $evaluation->employee_code ?? '—'); ?></p>
+        <p><span class="label">التاريخ الهجري:</span> <span class="value"><?php echo "{$hijriDate->day} {$hijriDate->month_name} {$hijriDate->year}"; ?></span></p>
+        <p><span class="label">اليوم:</span> <span class="value"><?php echo htmlspecialchars($hijriDate->weekday); ?></span></p>
       <?php endif; ?>
-      <p style="margin-top:4px; padding-top:4px; border-top:1px dashed #e2e8f0; font-size:10px; color:#64748b;"><i class="fas fa-hashtag" style="color:var(--gold);"></i> تقرير #<?php echo str_pad($evaluation->id,5,'0',STR_PAD_LEFT); ?></p>
+      <p style="margin-top:4px; padding-top:4px; border-top:1px dashed #e2e8f0; font-size:10px; color:#64748b;"><i class="fas fa-hashtag" style="color:var(--gold);"></i> تقييم #<?php echo str_pad((string)$evaluation->id,5,'0',STR_PAD_LEFT); ?></p>
     </div>
   </header>
 
@@ -59,7 +55,7 @@ require APP_ROOT . '/app/Views/evaluations/_result_data.php';
     <div class="section">
       <div class="section-head"><div class="section-num"><?= $toArabic(++$sectionNum) ?></div><h2>بيانات الموظف</h2><div class="line"></div></div>
       <div class="program-card">
-        <div class="program-grid" style="grid-template-columns: repeat(2, 1fr);">
+        <div class="program-grid" style="grid-template-columns: repeat(4, 1fr); gap:6px 12px;">
           <div class="program-cell"><label><i class="fas fa-user"></i> الاسم</label><span><?php echo htmlspecialchars($employee->full_name ?? '—'); ?></span></div>
           <div class="program-cell"><label><i class="fas fa-hashtag"></i> الرقم الوظيفي</label><span><?php echo htmlspecialchars($employee->emp_code ?? '—'); ?></span></div>
           <div class="program-cell"><label><i class="fas fa-building"></i> الفرع</label><span><?php echo htmlspecialchars($employee->branch_name ?? '—'); ?></span></div>
@@ -71,28 +67,33 @@ require APP_ROOT . '/app/Views/evaluations/_result_data.php';
     <?php if (!empty($program)): ?>
     <div class="section">
       <div class="section-head"><div class="section-num"><?= $toArabic(++$sectionNum) ?></div><h2>بيانات البرنامج التدريبي</h2><div class="line"></div></div>
-      <div class="program-card">
-        <div class="program-card-head">
-          <h3><i class="<?php echo ($program->type ?? '') === 'workshop' ? 'fas fa-chalkboard-teacher' : 'fas fa-graduation-cap'; ?>"></i> <?php echo ($program->type ?? '') === 'workshop' ? 'الورشة التدريبية' : 'الدورة التدريبية'; ?></h3>
-        </div>
-        <div class="program-grid">
-          <div class="program-cell"><label><i class="fas fa-book-open"></i> عنوان البرنامج</label><span><?php echo htmlspecialchars($program->title ?? '—'); ?></span></div>
-          <div class="program-cell"><label><i class="fas fa-calendar-alt"></i> تاريخ البرنامج</label><span><?php echo !empty($program->start_date) ? date('Y/m/d', strtotime($program->start_date)) . ' → ' . (!empty($program->end_date) ? date('Y/m/d', strtotime($program->end_date)) : '—') : '—'; ?></span></div>
-          <div class="program-cell"><label><i class="fas fa-building"></i> الفرع المنفّذ</label><span><?php echo htmlspecialchars($program->branch_name ?? '—'); ?></span></div>
-          <div class="program-cell"><label><i class="fas fa-users"></i> القسم المنفّذ</label><span><?php echo htmlspecialchars($program->department_name ?? '—'); ?></span></div>
-          <div class="program-cell"><label><i class="fas fa-user-tie"></i> المسؤول</label><span><?php echo htmlspecialchars($program->responsible_person ?? '—'); ?></span></div>
-          <div class="program-cell"><label><i class="fas fa-tag"></i> نوع البرنامج</label><span><?php echo ($program->type ?? '') === 'workshop' ? 'ورشة' : 'دورة'; ?></span></div>
-        </div>
-      </div>
+      <table class="program-flat" dir="rtl">
+        <tr>
+          <th>عنوان البرنامج</th>
+          <td><?= htmlspecialchars($program->title ?? '—') ?></td>
+          <th>النوع</th>
+          <td><?= ($program->type ?? '') === 'workshop' ? 'ورشة تدريبية' : 'دورة تدريبية' ?></td>
+          <th>الفترة</th>
+          <td><?= !empty($program->start_date) ? date('Y/m/d', strtotime($program->start_date)) . ' → ' . (!empty($program->end_date) ? date('Y/m/d', strtotime($program->end_date)) : '—') : '—' ?></td>
+        </tr>
+        <tr>
+          <th>الفرع المنفّذ</th>
+          <td><?= htmlspecialchars($program->branch_name ?? '—') ?></td>
+          <th>القسم المنفّذ</th>
+          <td><?= htmlspecialchars($program->department_name ?? '—') ?></td>
+          <th>المسؤول</th>
+          <td><?= htmlspecialchars($program->responsible_person ?? '—') ?></td>
+        </tr>
+      </table>
     </div>
     <?php endif; ?>
-
     <div class="section">
       <div class="section-head"><div class="section-num"><?= $toArabic(++$sectionNum) ?></div><h2>معايير التقييم</h2><div class="line"></div></div>
       <?php foreach(($template['criteria'] ?? []) as $criterion): ?>
       <div class="criterion-card">
         <div class="criterion-head"><h3><i class="fas fa-tasks"></i> <?php echo htmlspecialchars($criterion['criterion_name']); ?></h3><span class="count"><?php echo count($criterion['sections']); ?> بنود</span></div>
-        <?php $descriptiveCourse = (($template['evaluation_mode'] ?? 'general') === 'descriptive'); // unified descriptive (all target types) $levelHeader = $descriptiveCourse ? 'الوصف' : 'المستوى'; ?>
+        <?php $descriptiveCourse = (($template['evaluation_mode'] ?? 'general') === 'descriptive'); // unified descriptive (all target types)
+        $levelHeader = 'التقييم'; ?>
         <table class="eval-table">
           <thead><tr><th style="width:32%">عنصر التقييم</th><th class="<?php echo $descriptiveCourse ? 'desc-th' : ''; ?>"><?php echo $levelHeader; ?></th><?php if (!$descriptiveCourse): ?><th style="width:30%">ملاحظات</th><?php endif; ?></tr></thead>
           <tbody>
@@ -145,8 +146,9 @@ require APP_ROOT . '/app/Views/evaluations/_result_data.php';
     </div>
   </div>
 
-  <footer class="doc-footer">
+    <footer class="doc-footer">
     <div class="left"><span class="dot"></span> وثيقة سرية — للاستخدام الداخلي فقط</div>
-    <div>مستخدم #<?php echo (int)\App\Core\Auth::user()->id; ?> · <?php echo date('Y/m/d H:i'); ?></div>
+    <div class="foot-center"><?php if (!empty($attachmentIndex) && !empty($attachmentTotal)): ?>مرفق <?= (int)$attachmentIndex ?> من <?= (int)$attachmentTotal ?><?php endif; ?></div>
+    <div class="foot-right">مستخدم #<?php echo (int)\App\Core\Auth::user()->id; ?> · <?php echo date('Y/m/d H:i'); ?></div>
   </footer>
 </div>
