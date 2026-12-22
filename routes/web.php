@@ -94,6 +94,7 @@ $router->post('admin/users/delete', 'App\Controllers\Admin\UserController@destro
 $router->post('admin/users/update-role', 'App\Controllers\Admin\UserController@updateRole');
 $router->post('admin/users/toggle-status', 'App\Controllers\Admin\UserController@toggleStatus');
 $router->post('admin/users/reset-password', 'App\Controllers\Admin\UserController@resetPassword');
+$router->post('admin/users/force-logout', 'App\Controllers\Admin\UserController@forceLogout');
 
 // --- إدارة الأدوار والصلاحيات (Roles & Permissions) ---
 $router->get('admin/roles', 'App\Controllers\Admin\RoleController@index');

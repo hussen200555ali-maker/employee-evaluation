@@ -33,7 +33,7 @@ class User extends Model {
      * ==================================================
      */
     public function findById($id) {
-        $sql = "SELECT u.*, r.name as role_name 
+        $sql = "SELECT u.*, r.name as role_name, r.id as role_id
                 FROM users u
                 LEFT JOIN user_roles ur ON u.id = ur.user_id
                 LEFT JOIN roles r ON ur.role_id = r.id
@@ -312,20 +312,113 @@ public function getUserPermissions($userId) {
      *
      * @return array
      */
-    public function getAllWithDetails() {
+    public function getAllWithDetails(array $filters = [], int $limit = 0, int $offset = 0) {
+        $where = [];
+        $params = [];
+
+        $q = trim((string)($filters['q'] ?? ''));
+        if ($q !== '') {
+            $where[] = "(u.username LIKE :q1 OR u.email LIKE :q2 OR e.full_name LIKE :q3)";
+            $like = '%' . $q . '%';
+            $params[':q1'] = $like;
+            $params[':q2'] = $like;
+            $params[':q3'] = $like;
+        }
+
+        $status = trim((string)($filters['status'] ?? ''));
+        if (in_array($status, ['active', 'suspended'], true)) {
+            $where[] = "u.status = :status";
+            $params[':status'] = $status;
+        }
+
+        $roleId = (int)($filters['role_id'] ?? 0);
+        if ($roleId > 0) {
+            $where[] = "r.id = :role_id";
+            $params[':role_id'] = $roleId;
+        }
+
         $sql = "SELECT 
-                    u.id, u.username, u.email, u.status, u.last_login_at,
+                    u.id, u.username, u.email, u.status, u.last_login_at, u.must_change_password, u.permissions_version,
                     e.full_name as employee_name,
                     r.name as role_name,
                     r.id as role_id
                 FROM users u
                 LEFT JOIN employees e ON u.employee_id = e.id
                 LEFT JOIN user_roles ur ON u.id = ur.user_id
-                LEFT JOIN roles r ON ur.role_id = r.id
-                ORDER BY u.username ASC";
-        
+                LEFT JOIN roles r ON ur.role_id = r.id";
+        if ($where !== []) {
+            $sql .= " WHERE " . implode(' AND ', $where);
+        }
+        $sql .= " ORDER BY u.username ASC";
+        if ($limit > 0) {
+            $sql .= " LIMIT :limit OFFSET :offset";
+        }
+
         $this->db->query($sql);
+        foreach ($params as $k => $v) {
+            $this->db->bind($k, $v);
+        }
+        if ($limit > 0) {
+            $this->db->bind(':limit', $limit, \PDO::PARAM_INT);
+            $this->db->bind(':offset', max(0, $offset), \PDO::PARAM_INT);
+        }
         return $this->db->fetchAll();
+    }
+
+    public function countAllWithDetails(array $filters = []): int {
+        $where = [];
+        $params = [];
+
+        $q = trim((string)($filters['q'] ?? ''));
+        if ($q !== '') {
+            $where[] = "(u.username LIKE :q1 OR u.email LIKE :q2 OR e.full_name LIKE :q3)";
+            $like = '%' . $q . '%';
+            $params[':q1'] = $like;
+            $params[':q2'] = $like;
+            $params[':q3'] = $like;
+        }
+
+        $status = trim((string)($filters['status'] ?? ''));
+        if (in_array($status, ['active', 'suspended'], true)) {
+            $where[] = "u.status = :status";
+            $params[':status'] = $status;
+        }
+
+        $roleId = (int)($filters['role_id'] ?? 0);
+        if ($roleId > 0) {
+            $where[] = "r.id = :role_id";
+            $params[':role_id'] = $roleId;
+        }
+
+        $sql = "SELECT COUNT(DISTINCT u.id)
+                FROM users u
+                LEFT JOIN employees e ON u.employee_id = e.id
+                LEFT JOIN user_roles ur ON u.id = ur.user_id
+                LEFT JOIN roles r ON ur.role_id = r.id";
+        if ($where !== []) {
+            $sql .= " WHERE " . implode(' AND ', $where);
+        }
+        $this->db->query($sql);
+        foreach ($params as $k => $v) {
+            $this->db->bind($k, $v);
+        }
+        return (int)$this->db->fetchColumn();
+    }
+
+    public function getUsersSummaryCounts(): array {
+        $this->db->query("SELECT 
+                COUNT(*) AS total,
+                SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS active_count,
+                SUM(CASE WHEN status = 'suspended' THEN 1 ELSE 0 END) AS suspended_count
+            FROM users");
+        $row = $this->db->fetch();
+        $adminCount = $this->activeAdminCount();
+        return [
+            'total' => (int)($row->total ?? 0),
+            'active' => (int)($row->active_count ?? 0),
+            'suspended' => (int)($row->suspended_count ?? 0),
+            'admins_active' => $adminCount,
+        ];
     }
     /**
      * 

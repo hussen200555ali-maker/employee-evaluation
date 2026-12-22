@@ -257,27 +257,34 @@ class Employee extends Model {
      * @return array
      */
     public function getUnlinkedEmployees() {
-        // ظ†ط³طھط®ط¯ظ… LEFT JOIN ظ„ظ„ط¨ط­ط« ط¹ظ† ط§ظ„ظ…ظˆط¸ظپظٹظ† ط§ظ„ط°ظٹظ† ظ„ظٹط³ ظ„ظ‡ظ… ظ…ظ‚ط§ط¨ظ„ ظپظٹ ط¬ط¯ظˆظ„ users
-        $sql = "SELECT e.id, e.full_name, e.emp_code 
+        $sql = "SELECT e.id, e.full_name, e.emp_code,
+                       e.branch_id, e.department_id,
+                       b.name AS branch_name, d.name AS department_name
                 FROM employees e
                 LEFT JOIN users u ON e.id = u.employee_id
+                LEFT JOIN branches b ON e.branch_id = b.id
+                LEFT JOIN departments d ON e.department_id = d.id
                 WHERE u.id IS NULL
                 ORDER BY e.full_name ASC";
-        
+
         $this->db->query($sql);
         return $this->db->fetchAll();
     }
-    
-public function getAvailableEmployeesForUser($currentEmployeeId) {
-    // ط¬ظ„ط¨ ط§ظ„ظ…ظˆط¸ظپظٹظ† ط؛ظٹط± ط§ظ„ظ…ط±طھط¨ط·ظٹظ† ط£ظˆ ط§ظ„ظ…ظˆط¸ظپ ط§ظ„ظ…ط±طھط¨ط· ط­ط§ظ„ظٹط§ظ‹ ط¨ظ‡ط°ط§ ط§ظ„ظ…ط³طھط®ط¯ظ…
-    $sql = "SELECT e.id, e.full_name FROM employees e
+
+    public function getAvailableEmployeesForUser($currentEmployeeId) {
+    $sql = "SELECT e.id, e.full_name, e.emp_code,
+                   e.branch_id, e.department_id,
+                   b.name AS branch_name, d.name AS department_name
+            FROM employees e
             LEFT JOIN users u ON e.id = u.employee_id
-            WHERE u.id IS NULL OR e.id = :current_employee_id";
+            LEFT JOIN branches b ON e.branch_id = b.id
+            LEFT JOIN departments d ON e.department_id = d.id
+            WHERE u.id IS NULL OR e.id = :current_employee_id
+            ORDER BY e.full_name ASC";
     $this->db->query($sql);
     $this->db->bind(':current_employee_id', $currentEmployeeId);
     return $this->db->fetchAll();
 }
-
 /**
  * =================================================================
  * ط¯ط§ظ„ط© ط¬ط¯ظٹط¯ط©: ط¬ظ„ط¨ ظƒظ„ طھظپط§طµظٹظ„ ط§ظ„ظ…ظˆط¸ظپ ظ„ط¥ظ†ط´ط§ط، "ظ†ط³ط®ط© طھط§ط±ظٹط®ظٹط©"
