@@ -65,10 +65,43 @@ class UserController extends Controller {
 
             // 2. إنشاء كائن من مودل المستخدم.
             $userModel = new \App\Models\User();
+            $roleModel = new \App\Models\Role();
+            $actorIsAdmin = \App\Core\Auth::isAdmin();
             
             // (ميزة أمان إضافية) لا تسمح للمدير بتغيير دوره بنفسه لمنع قفل الحساب.
             if ($userId === \App\Core\Auth::id()) {
+                \App\Core\Audit::log('USER_ROLE_UPDATE_BLOCKED_SELF', $userId, 'users', [
+                    'new_role_id' => $roleId,
+                    'actor_id' => \App\Core\Auth::id(),
+                ]);
                 \App\Core\Flash::set('لا يمكنك تغيير دور حسابك الخاص.', 'warning');
+                header('Location: ' . APP_URL . '/admin/users');
+                exit();
+            }
+
+            $targetRole = $roleModel->findById($roleId);
+            if (!$targetRole) {
+                \App\Core\Audit::log('USER_ROLE_UPDATE_FAILED', $userId, 'users', [
+                    'role_id' => (int)$roleId,
+                    'reason' => 'invalid_role_or_transaction_failed',
+                ]);
+                \App\Core\Flash::set('تعذّر تحديث دور المستخدم: الدور المحدد غير موجود.', 'danger');
+                header('Location: ' . APP_URL . '/admin/users');
+                exit();
+            }
+
+            $targetIsAdmin = $userModel->isAdminUser($userId);
+            $newRoleIsAdmin = ($targetRole->name === 'Admin' && (int)($targetRole->is_system_role ?? 0) === 1);
+
+            // U1-A: مسّ حساب Admin (إسناد/سحب/تغيير) مقصور على Admin النظامي.
+            if (($targetIsAdmin || $newRoleIsAdmin) && !$actorIsAdmin) {
+                \App\Core\Audit::log('USER_ROLE_UPDATE_BLOCKED_ADMIN_ONLY', $userId, 'users', [
+                    'old_is_admin' => $targetIsAdmin,
+                    'new_role_id' => $roleId,
+                    'new_role_name' => $targetRole->name ?? null,
+                    'actor_id' => \App\Core\Auth::id(),
+                ]);
+                \App\Core\Flash::set('إسناد/سحب دور مدير النظام مقصور على مدير النظام (Super Admin) فقط.', 'danger');
                 header('Location: ' . APP_URL . '/admin/users');
                 exit();
             }
@@ -131,12 +164,12 @@ class UserController extends Controller {
         exit();
     }
     /**
- * ==================================================
- *           ===>  الدالة الجديدة الأولى هنا  <===
- * ==================================================
- * 
- * تعرض صفحة نموذج إنشاء مستخدم جديد.
- */
+     * ==================================================
+     *           ===>  الدالة الجديدة الأولى هنا  <===
+     * ==================================================
+     * 
+     * تعرض صفحة نموذج إنشاء مستخدم جديد.
+     */
 public function create() {
     // البند 7: عرض نموذج الإنشاء يتطلب صلاحية `users.create`.
     Auth::enforce('users.create');
@@ -206,12 +239,26 @@ public function store() {
 
     // بند 10: البوابات المرجعية قبل الاستدعاء — تمنع تمرير قيم غير موجودة أو مرتبطة إلى createUser.
     $roleGate = new \App\Models\Role();
-    if (!$roleGate->findById($data['role_id'])) {
+    $targetRole = $roleGate->findById($data['role_id']);
+    if (!$targetRole) {
         \App\Core\Audit::log('USER_CREATE_BLOCKED_INVALID_ROLE', null, 'users', [
             'username' => $data['username'],
             'role_id' => $data['role_id'],
         ]);
         \App\Core\Flash::set('الدور المحدد غير موجود.', 'danger');
+        header('Location: ' . APP_URL . '/admin/users/create');
+        exit();
+    }
+
+    // U1-A: إسناد دور Admin النظامي مقصور على Admin النظامي فقط.
+    $newRoleIsAdmin = ($targetRole->name === 'Admin' && (int)($targetRole->is_system_role ?? 0) === 1);
+    if ($newRoleIsAdmin && !\App\Core\Auth::isAdmin()) {
+        \App\Core\Audit::log('USER_CREATE_BLOCKED_ADMIN_ONLY', null, 'users', [
+            'username' => $data['username'],
+            'role_id' => $data['role_id'],
+            'actor_id' => \App\Core\Auth::id(),
+        ]);
+        \App\Core\Flash::set('إسناد دور مدير النظام مقصور على مدير النظام (Super Admin) فقط.', 'danger');
         header('Location: ' . APP_URL . '/admin/users/create');
         exit();
     }
@@ -294,6 +341,13 @@ public function toggleStatus() {
             exit();
         }
 
+        // U1-A: مسّ حساب Admin مقصور على Admin النظامي.
+        if ($userModel->isAdminUser($userId) && !\App\Core\Auth::isAdmin()) {
+            http_response_code(403 );
+            echo json_encode(['success' => false, 'message' => 'إدارة حسابات مدير النظام مقصورة على مدير النظام (Super Admin) فقط.']);
+            exit();
+        }
+
         // بند 3: منع تعليق آخر مدير نظام نشط.
         if ($userModel->isLastActiveAdmin($userId)) {
             \App\Core\Audit::log('LAST_ADMIN_PROTECTED', $userId, 'users', [
@@ -344,6 +398,11 @@ public function edit($id) {
         // معالجة حالة عدم العثور على المستخدم
         return (new \App\Controllers\ErrorController())->notFound();
     }
+    if ($userModel->isAdminUser((int)$id) && !\App\Core\Auth::isAdmin()) {
+        \App\Core\Flash::set('تعديل حسابات مدير النظام مقصور على مدير النظام (Super Admin) فقط.', 'danger');
+        header('Location: ' . APP_URL . '/admin/users');
+        exit();
+    }
 
     $data = [
         'pageTitle' => 'تعديل المستخدم',
@@ -366,6 +425,19 @@ public function update() {
       'password' => $_POST['password'] // جلب كلمة المرور الجديدة
           ];
    // 2. التحقق من كلمة المرور (فقط إذا لم تكن فارغة)
+        $userModel = new \App\Models\User();
+        $oldUser = $userModel->findById($data['id']);
+        if (!$oldUser) {
+            return (new \App\Controllers\ErrorController())->notFound();
+        }
+        if ($userModel->isAdminUser($data['id']) && !\App\Core\Auth::isAdmin()) {
+            \App\Core\Audit::log('USER_UPDATE_BLOCKED_ADMIN_ONLY', $data['id'], 'users', [
+                'actor_id' => \App\Core\Auth::id(),
+            ]);
+            \App\Core\Flash::set('تعديل حسابات مدير النظام مقصور على مدير النظام (Super Admin) فقط.', 'danger');
+            header('Location: ' . APP_URL . '/admin/users');
+            exit();
+        }
         if (!empty($data['password'])) {
             if ($data['password'] !== $_POST['password_confirm']) {
                 \App\Core\Flash::set('كلمتا المرور الجديدتان غير متطابقتين.', 'danger');
@@ -383,15 +455,50 @@ public function update() {
                 exit();
             }
         }
+
+        // U1-A: التحقق من employee_id (موجود + غير مرتبط بمستخدم آخر) كما في store().
+        if ($data['employee_id'] !== null) {
+            $employeeGate = new \App\Models\Employee();
+            if (!$employeeGate->findById($data['employee_id'])) {
+                \App\Core\Audit::log('USER_UPDATE_BLOCKED_INVALID_EMPLOYEE', $data['id'], 'users', [
+                    'employee_id' => $data['employee_id'],
+                    'actor_id' => \App\Core\Auth::id(),
+                ]);
+                \App\Core\Flash::set('الموظف المحدد غير موجود.', 'danger');
+                header('Location: ' . APP_URL . '/admin/users/edit/' . $data['id']);
+                exit();
+            }
+            $dbGate = \App\Core\Database::getInstance();
+            $dbGate->query("SELECT id FROM users WHERE employee_id = :emp_id AND id <> :uid LIMIT 1");
+            $dbGate->bind(':emp_id', $data['employee_id']);
+            $dbGate->bind(':uid', $data['id']);
+            $linkedUser = $dbGate->fetch();
+            if ($linkedUser) {
+                \App\Core\Audit::log('USER_UPDATE_BLOCKED_EMPLOYEE_TAKEN', $data['id'], 'users', [
+                    'employee_id' => $data['employee_id'],
+                    'linked_user_id' => (int)$linkedUser->id,
+                    'actor_id' => \App\Core\Auth::id(),
+                ]);
+                \App\Core\Flash::set('هذا الموظف مرتبط بحساب مستخدم آخر.', 'danger');
+                header('Location: ' . APP_URL . '/admin/users/edit/' . $data['id']);
+                exit();
+            }
+        }
            // 3. استدعاء المودل للتحديث
-        $userModel = new \App\Models\User();
         if ($userModel->updateUser($data)) {
             // CD-026: إزالة كلمات المرور النصية من سجل التدقيق — تسجيل bool فقط
             $auditData = [
-                'username'      => $data['username'],
-                'email'         => $data['email'],
-                'employee_id'   => $data['employee_id'],
-                'password_changed' => !empty($data['password']),
+                'old' => [
+                    'username' => $oldUser->username,
+                    'email' => $oldUser->email,
+                    'employee_id' => $oldUser->employee_id,
+                ],
+                'new' => [
+                    'username'      => $data['username'],
+                    'email'         => $data['email'],
+                    'employee_id'   => $data['employee_id'],
+                    'password_changed' => !empty($data['password']),
+                ],
             ];
             \App\Core\Audit::log('USER_UPDATE', $data['id'], 'users', $auditData);
             \App\Core\Flash::set('تم تحديث بيانات المستخدم بنجاح.', 'success');
@@ -418,6 +525,16 @@ public function destroy() {
 
         $userModel = new \App\Models\User();
 
+        // U1-A: مسّ حساب Admin مقصور على Admin النظامي.
+        if ($userModel->isAdminUser($id) && !\App\Core\Auth::isAdmin()) {
+            \App\Core\Audit::log('USER_DELETE_BLOCKED_ADMIN_ONLY', $id, 'users', [
+                'actor_id' => \App\Core\Auth::id(),
+            ]);
+            \App\Core\Flash::set('حذف حسابات مدير النظام مقصور على مدير النظام (Super Admin) فقط.', 'danger');
+            header('Location: ' . APP_URL . '/admin/users');
+            exit();
+        }
+
         // بند 3: منع حذف آخر مدير نظام نشط.
         if ($userModel->isLastActiveAdmin($id)) {
             \App\Core\Audit::log('LAST_ADMIN_PROTECTED', $id, 'users', [
@@ -433,33 +550,26 @@ public function destroy() {
             exit();
         }
 
-        // البند 12-b: منع حذف مستخدم ترتبط به سجلات لا تقبل الحذف التلقائي.
-        //
-        // قياس كل قيود المفاتيح الأجنبية المؤدية إلى users (لا افتراض):
-        //   CASCADE (تُنظَّف ذاتيًا، 5): user_roles، notifications، admin_notifications،
-        //                                csrf_tokens، password_history
-        //   SET NULL (9):              audit_logs، backup_logs، backup_settings،
-        //                                course_catalog، course_evaluations،
-        //                                evaluation_schedules، form_templates (×2)،
-        //                                training_courses، workshop_catalog
-        //   RESTRICT (تمنع الحذف، 2):  evaluations.created_by_user_id
-        //                                evaluation_import_batches.uploaded_by_user_id
-        // بلا هذه البوابة كان الحذف ينتهي بخطأ قاعدة بيانات 1452 بدل رسالة مفهومة.
-        // ملاحظة: evaluations لا ترتبط بـ users إلا عبر created_by_user_id؛ المُقيَّم
-        // نفسه يُخزَّن كـ evaluator_employee_id (موظف) مع لقطة نصية للاسم والمسمى.
+        // البند 12-b / U1-A: منع حذف مستخدم ترتبط به سجلات RESTRICT إلى users.
+        // قيود RESTRICT المؤكدة: evaluations.created_by_user_id,
+        // evaluation_import_batches.uploaded_by_user_id,
+        // report_snapshots.created_by_user_id.
         $dbGate = \App\Core\Database::getInstance();
         // placeholders منفصلة عمدًا: PDO بوضع EMULATE_PREPARES=false لا يقبل
         // تكرار نفس الاسم في الجملة الواحدة.
         $dbGate->query("SELECT
                             (SELECT COUNT(*) FROM evaluations WHERE created_by_user_id = :id1) AS evals,
-                            (SELECT COUNT(*) FROM evaluation_import_batches WHERE uploaded_by_user_id = :id2) AS batches");
+                            (SELECT COUNT(*) FROM evaluation_import_batches WHERE uploaded_by_user_id = :id2) AS batches,
+                            (SELECT COUNT(*) FROM report_snapshots WHERE created_by_user_id = :id3) AS snapshots");
         $dbGate->bind(':id1', $id);
         $dbGate->bind(':id2', $id);
+        $dbGate->bind(':id3', $id);
         $refs = $dbGate->fetch();
         $evalCount = (int)($refs->evals ?? 0);
         $batchCount = (int)($refs->batches ?? 0);
+        $snapshotCount = (int)($refs->snapshots ?? 0);
 
-        if ($evalCount > 0 || $batchCount > 0) {
+        if ($evalCount > 0 || $batchCount > 0 || $snapshotCount > 0) {
             $parts = [];
             if ($evalCount > 0) {
                 $parts[] = $evalCount === 1 ? 'تقييم واحد' : $evalCount . ' تقييمات';
@@ -467,14 +577,18 @@ public function destroy() {
             if ($batchCount > 0) {
                 $parts[] = $batchCount === 1 ? 'دفعة استيراد واحدة' : $batchCount . ' دفعات استيراد';
             }
+            if ($snapshotCount > 0) {
+                $parts[] = $snapshotCount === 1 ? 'لقطة تقرير واحدة' : $snapshotCount . ' لقطات تقارير';
+            }
             \App\Core\Audit::log('USER_DELETE_BLOCKED_REFERENCES', $id, 'users', [
                 'evaluations_count'      => $evalCount,
                 'import_batches_count'   => $batchCount,
+                'report_snapshots_count' => $snapshotCount,
                 'actor_id'               => \App\Core\Auth::id(),
             ]);
             \App\Core\Flash::set(
                 'لا يمكن حذف المستخدم لارتباطه بـ ' . implode(' و', $parts)
-                . '. انقل السجلات المرتبطة إلى مستخدم آخر أو احذفها أولًا.',
+                . '. استخدم التعليق (Suspended) بدلًا من الحذف للحفاظ على السجل التاريخي.',
                 'danger'
             );
             header('Location: ' . APP_URL . '/admin/users');
@@ -522,6 +636,13 @@ public function resetPassword() {
             exit();
         }
 
+        // U1-A: مسّ حساب Admin مقصور على Admin النظامي.
+        if ($userModel->isAdminUser($userId) && !\App\Core\Auth::isAdmin()) {
+            http_response_code(403 );
+            echo json_encode(['success' => false, 'message' => 'إدارة حسابات مدير النظام مقصورة على مدير النظام (Super Admin) فقط.']);
+            exit();
+        }
+
         // 1. إنشاء كلمة مرور عشوائية قوية مطابقة لسياسة بند 11
         $newPassword = \App\Core\Auth::generateStrongPassword(12);
 
@@ -556,4 +677,3 @@ public function resetPassword() {
         }
     }
 }
-

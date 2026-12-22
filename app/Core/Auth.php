@@ -479,25 +479,26 @@ class Auth {
     }
 
     // ======================================================================
-    // بند 8 — انعاش نسخة صلاحيات المستخدم (permissions_version)
-    // العمود users.permissions_version (مضاف في بند 0) يزداد عند تعديل
-    // user_roles / role_permissions عبر مشغلات DB (ترحيل 2026_09_21).
-    // في كل طلب: بعد نافذة كاش 60 ثانية تُقارن نسخة الجلسة بنسخة DB،
-    // وعند الاختلاف تُبطل الجلسة (إعادة دخول = انعاش تلقائي للصلاحيات).
+    // U1-B — immediate session invalidation (status + permissions_version)
+    // - Every request (after CSRF hook) checks the DB row by PK (single query).
+    // - Invalidate immediately when: user missing/deleted, status != 'active',
+    //   or permissions_version differs from the session-stamped value.
+    // - No time-based cache for invalidation decisions (cache caused delay).
+    // - Invalidation path: session_unset + session_regenerate_id(true) + flash + /login.
     // ======================================================================
 
-    /** نافذة الكاش بالثواني قبل قراءة نسخة الصلاحيات من قاعدة البيانات. */
-    public const PERMISSIONS_VERSION_CACHE_SECONDS = 60;
+    /** @deprecated U1-B: kept for BC; invalidation is now immediate (no cache window). */
+    public const PERMISSIONS_VERSION_CACHE_SECONDS = 0;
 
-    /** مفتاح نسخة الصلاحيات في الجلسة. */
+    /** Session key: permissions version. */
     private const SESSION_PERMS_VERSION = 'permissions_version';
 
-    /** مفتاح وقت آخر فحص للنسخة في الجلسة. */
+    /** Session key: last permissions check timestamp (diagnostic only). */
     private const SESSION_PERMS_CHECK_AT = 'permissions_check_at';
 
     /**
-     * قراءة نسخة الصلاحيات الحالية لمستخدم من قاعدة البيانات.
-     * @return int النسخة، أو -1 عند تعذر القراءة (يُعامل كـ«لا تغيير» حفاظًا على التوافر).
+     * Read the user's permissions_version from DB.
+     * @return int version, or -1 if unavailable.
      */
     public static function permissionsVersionOf(int $userId): int {
         if ($userId <= 0) {
@@ -510,14 +511,41 @@ class Auth {
             $row = $db->fetch();
             return $row ? (int)$row->permissions_version : -1;
         } catch (\Exception $e) {
-            error_log('Auth::permissionsVersionOf فشل - ' . $e->getMessage());
+            error_log('Auth::permissionsVersionOf error - ' . $e->getMessage());
             return -1;
         }
     }
 
     /**
-     * يبني أدوار وصلاحيات المستخدم الحالي في الجلسة ويثبّت نسخة الصلاحيات
-     * ووقت الفحص (يُستدعى بعد نجاح الدخول — انعاش صريح في وقت المصادقة).
+     * Read status + permissions_version for the session invalidation guard.
+     * @return array{status:?string,version:int,found:bool,db_error:bool}
+     */
+    private static function sessionUserSecurityState(int $userId): array {
+        if ($userId <= 0) {
+            return ['status' => null, 'version' => -1, 'found' => false, 'db_error' => false];
+        }
+        try {
+            $db = \App\Core\Database::getInstance();
+            $db->query('SELECT status, permissions_version FROM users WHERE id = :uid LIMIT 1');
+            $db->bind(':uid', $userId);
+            $row = $db->fetch();
+            if (!$row) {
+                return ['status' => null, 'version' => -1, 'found' => false, 'db_error' => false];
+            }
+            return [
+                'status' => (string)($row->status ?? ''),
+                'version' => (int)($row->permissions_version ?? 0),
+                'found' => true,
+                'db_error' => false,
+            ];
+        } catch (\Exception $e) {
+            error_log('Auth::sessionUserSecurityState error - ' . $e->getMessage());
+            return ['status' => null, 'version' => -1, 'found' => false, 'db_error' => true];
+        }
+    }
+
+    /**
+     * Refresh roles/permissions in session from DB and stamp the current version.
      */
     public static function refreshSessionPermissions(): void {
         if (!self::check()) {
@@ -532,39 +560,38 @@ class Auth {
     }
 
     /**
-     * هل تحتاج صلاحيات الجلسة إلى انعاش (النسخة تغيّرت خارج نافذة الكاش)؟
-     * عند خروج النافذة يقرأ النسخة من DB ويقارنها بما في الجلسة.
-     * @return bool
+     * Decide whether the current session must be invalidated (U1-B immediate).
+     * Reasons: missing/deleted user, non-active status, or permissions_version mismatch.
+     * Legacy sessions without a stamped version are invalidated (fail-closed) once.
+     * On DB read error we fail-open for this request (do not lock out due to transient DB issue).
      */
     public static function permissionsNeedRefresh(): bool {
         if (!self::check()) {
             return false;
         }
-        $lastCheck = (int)($_SESSION[self::SESSION_PERMS_CHECK_AT] ?? 0);
-        if ($lastCheck > 0 && (time() - $lastCheck) < self::PERMISSIONS_VERSION_CACHE_SECONDS) {
-            return false; // داخل نافذة الكاش — لا قراءة من قاعدة البيانات
-        }
-        $stored = $_SESSION[self::SESSION_PERMS_VERSION] ?? null;
-        $current = self::permissionsVersionOf((int)self::id());
-        if ($current < 0) {
-            // تعذّرت القراءة — لا نُبطل الجلسة (التوافر قبل صرامة الانعاش)
+        $state = self::sessionUserSecurityState((int)self::id());
+        if ($state['db_error']) {
             $_SESSION[self::SESSION_PERMS_CHECK_AT] = time();
             return false;
         }
-        if ($stored === null || (int)$current !== (int)$stored) {
-            return true; // اختلاف النسخة (أو جلسة قديمة بلا نسخة) — يستوجب إعادة الدخول
+        if (!$state['found']) {
+            return true; // deleted/missing user
+        }
+        if (($state['status'] ?? '') !== 'active') {
+            return true; // suspended/disabled immediately
+        }
+        $stored = $_SESSION[self::SESSION_PERMS_VERSION] ?? null;
+        if ($stored === null || (int)$state['version'] !== (int)$stored) {
+            return true; // version changed or legacy session
         }
         $_SESSION[self::SESSION_PERMS_CHECK_AT] = time();
         return false;
     }
 
     /**
-     * حارس الطلب (بند 8): إذا تغيّرت نسخة الصلاحيات تُبطل الجلسة
-     * وتُوجَّه إعادة الدخول. يُستدعى بعد enforceCsrfToken في public/index.php.
-     * ملاحظة: يُستخدم session_unset + session_regenerate_id(true) بدلًا من
-     * session_destroy حتى تنتقل رسالة الإعادة إلى صفحة الدخول التالية
-     * (التدمير الكامل يُسقط بيانات الجلسة فتُفقد الرسالة) — والأثر الأمني
-     * متكافئ: كل بيانات المستخدم تُطهر والمعرّف يُجدَّد.
+     * U1-B: Invalidate session immediately when status/version changed.
+     * Called from public/index.php after CSRF enforcement.
+     * Safe invalidation: session_unset + session_regenerate_id(true) (no session_destroy).
      */
     public static function invalidateSessionIfPermissionsChanged(): void {
         if (!self::permissionsNeedRefresh()) {
@@ -572,17 +599,10 @@ class Auth {
         }
         session_unset();
         session_regenerate_id(true);
-        \App\Core\Flash::set('طرأ تعديل على صلاحيات حسابك — يرجى تسجيل الدخول مجددًا.', 'warning');
+        \App\Core\Flash::set('تم تغيير حالة الحساب أو الصلاحيات — يرجى تسجيل الدخول مجددًا.', 'warning');
         header('Location: ' . APP_URL . '/login');
         exit();
     }
-
-    // ======================================================================
-    // سياسة كلمة المرور (بند 11)
-    // المعتمدة 2026-09-21 (قرار كبير المستشارين): الطول 8 فأكثر + تنوع 3 من 4
-    // (حرف كبير/صغير/رقم/رمز خاص) + رفض آخر 3 كلمات (password_history)
-    // + قائمة أعلى 100 كلمة شائعة + بلا انتهاء صلاحية تلقائي.
-    // خارطة الترقية المستقبلية: قائمة NIST Breached Passwords عند توفرها + MFA (A1).
     // ======================================================================
 
     /** الحد الأدنى لطول كلمة المرور. */

@@ -227,6 +227,39 @@ class User extends Model {
         return $this->isActiveAdmin($userId) && $this->activeAdminCount() <= 1;
     }
 
+    /**
+     * هل المستخدم المعطى يملك دور Admin النظامي (أي حالة)؟
+     * يُستخدم لحماية حسابات Admin من إجراءات غير Admin.
+     */
+    public function isAdminUser($userId): bool {
+        $userId = (int)$userId;
+        if ($userId <= 0) {
+            return false;
+        }
+        $adminRoleIds = \App\Core\Auth::adminRoleIds();
+        if ($adminRoleIds === []) {
+            return false;
+        }
+        $in = $this->adminRolePlaceholders($adminRoleIds);
+        $this->db->query("SELECT COUNT(*)
+                          FROM user_roles
+                          WHERE user_id = :uid AND role_id IN ($in)");
+        $this->db->bind(':uid', $userId);
+        foreach ($adminRoleIds as $i => $rid) {
+            $this->db->bind(':rid' . $i, $rid);
+        }
+        return $this->db->fetchColumn() > 0;
+    }
+
+    /**
+     * رفع نسخة صلاحيات المستخدم فورًا (تمهيد U1-B لإبطال الجلسة).
+     */
+    public function bumpPermissionsVersion($userId): bool {
+        $this->db->query("UPDATE users SET permissions_version = permissions_version + 1 WHERE id = :uid");
+        $this->db->bind(':uid', (int)$userId);
+        return $this->db->execute();
+    }
+
 /*  public function getUserRoles($userId) {
     $this->db->query("SELECT r.name FROM roles r
                      JOIN user_roles ur ON r.id = ur.role_id
@@ -383,8 +416,8 @@ public function toggleStatus($userId) {
     // تحديد الحالة الجديدة
     $newStatus = ($user->status === 'active') ? 'suspended' : 'active';
 
-    // تحديث قاعدة البيانات
-    $this->db->query("UPDATE users SET status = :status WHERE id = :id");
+    // تحديث قاعدة البيانات + رفع permissions_version لإبطال الجلسة (تمهيد U1-B)
+    $this->db->query("UPDATE users SET status = :status, permissions_version = permissions_version + 1 WHERE id = :id");
     $this->db->bind(':status', $newStatus);
     $this->db->bind(':id', $userId);
 
@@ -436,6 +469,10 @@ public function updateUser($data) {
     // 2. إضافة جزء تحديث كلمة المرور (فقط إذا لم تكن فارغة)
     if (!empty($data['password'])) {
         $sql .= ", password_hash = :password_hash";
+        // مسار التعديل الأداري لكلمة المرور يُلزم المستخدم بتغييرها عند الدخول التالي.
+        $sql .= ", must_change_password = 1";
+        // تمهيد U1-B: رفع version لإبطال الجلسات القائمة عند تغيير كلمة المرور.
+        $sql .= ", permissions_version = permissions_version + 1";
     }
     
     // 3. إكمال جملة SQL
@@ -510,6 +547,7 @@ public function updatePassword($userId, $newPassword, $mustChange = false) {
     }
     $sql = "UPDATE users SET password_hash = :password_hash, must_change_password = "
         . ($mustChange ? 1 : 0)
+        . ", permissions_version = permissions_version + 1"
         . " WHERE id = :id";
     $this->db->query($sql);
     $this->db->bind(':password_hash', password_hash($newPassword, PASSWORD_DEFAULT));
