@@ -137,89 +137,6 @@ foreach ($employees as $emp) { if ((string)$emp->id === $selectedEmployeeId) { $
             </div>
 
             <div class="uf-section">
-                <h4><i class="fas fa-briefcase"></i> الربط الوظيفي</h4>
-                <div class="uf-grid">
-                    <div class="uf-field" style="grid-column: 1 / -1;">
-                        <label for="employee_search">ربط بموظف (اختياري)</label>
-                        <div class="emp-picker" id="employee-picker">
-                            <input type="hidden" name="employee_id" id="employee_id" value="<?php echo htmlspecialchars($selectedEmployeeId); ?>">
-                            <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:10px;position:relative;z-index:41;">
-                                <div>
-                                    <label for="employee_branch_filter" style="font-size:.78rem;color:#5f706a;margin-bottom:.35rem;">تصفية حسب الفرع</label>
-                                    <select id="employee_branch_filter" class="uf-select"><option value="">كل الفروع</option></select>
-                                </div>
-                                <div>
-                                    <label for="employee_dept_filter" style="font-size:.78rem;color:#5f706a;margin-bottom:.35rem;">تصفية حسب القسم</label>
-                                    <select id="employee_dept_filter" class="uf-select"><option value="">كل الأقسام</option></select>
-                                </div>
-                            </div>
-                            <div class="emp-picker__control">
-                                <i class="fas fa-search"></i>
-                                <input type="text" id="employee_search" class="uf-input emp-picker__input" autocomplete="off" placeholder="ابحث باسم الموظف أو الرقم..." value="<?php echo htmlspecialchars($selectedEmployeeName); ?>">
-                                <button type="button" class="emp-picker__clear" id="employee_clear" title="إزالة الربط" aria-label="إزالة الربط"><i class="fas fa-times"></i></button>
-                            </div>
-                            <div class="emp-picker__meta">
-                                <span class="emp-picker__selected" id="employee_selected"><?php echo $selectedEmployeeName !== '' ? ('المحدد: ' . htmlspecialchars($selectedEmployeeName)) : 'بدون ربط (حساب نظام)'; ?></span>
-                                <span class="emp-picker__count" id="employee_count"></span>
-                            </div>
-                            <div class="emp-picker__list" id="employee_list" role="listbox" aria-label="قائمة الموظفين"></div>
-                            <div class="emp-picker__hint">صفِّ حسب الفرع/القسم ثم ابحث بالاسم لتضييق النتائج. يتم عرض الموظفين غير المرتبطين بحسابات أخرى، بالإضافة إلى الموظف المرتبط بهذا الحساب حاليًا (إن وجد).</div>
-                                <div style="margin-top:.85rem;">
-                                    <button type="button" id="emp-quick-toggle" class="uf-btn-secondary" style="padding:.55rem .85rem;font-size:.8rem;min-width:auto;">
-                                        <i class="fas fa-user-plus" style="color:#0d5e52;"></i> موظف غير موجود؟ إضافة سريعة
-                                    </button>
-                                </div>
-
-                                <div id="emp-quick-box" style="display:none;margin-top:.9rem;padding:1rem;border:1px solid #dbe9e4;border-radius:16px;background:linear-gradient(180deg,#fbfefd,#f6faf8);">
-                                    <div style="display:flex;align-items:center;justify-content:space-between;gap:.75rem;flex-wrap:wrap;margin-bottom:.85rem;">
-                                        <div style="font-weight:800;color:#16302b;font-size:.9rem;"><i class="fas fa-user-plus" style="color:#c8943f;margin-left:6px;"></i>إضافة موظف سريع وربطه بالحساب</div>
-                                        <span style="font-size:.74rem;color:#6f7f79;">يمكن استكمال بياناته لاحقًا من شاشة الموظفين</span>
-                                    </div>
-                                    <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 12px;">
-                                        <div>
-                                            <label for="qa_emp_name" style="font-size:.77rem;color:#5f706a;margin-bottom:.35rem;font-weight:700;display:block;">الاسم الكامل <span style="font-weight:600;color:#8a9691;">(اختياري)</span></label>
-                                            <input type="text" id="qa_emp_name" class="uf-input" placeholder="مثال: أحمد محمد أحمد" autocomplete="off">
-                                        </div>
-                                        <div>
-                                            <label for="qa_emp_code" style="font-size:.77rem;color:#5f706a;margin-bottom:.35rem;font-weight:700;display:block;">الرقم الوظيفي <span style="font-weight:600;color:#8a9691;">(اختياري)</span></label>
-                                            <input type="text" id="qa_emp_code" class="uf-input" placeholder="مثال: 10045" autocomplete="off">
-                                        </div>
-                                        <div>
-                                            <label for="qa_emp_branch" style="font-size:.77rem;color:#5f706a;margin-bottom:.35rem;font-weight:700;display:block;">الفرع</label>
-                                            <select id="qa_emp_branch" class="uf-select">
-                                                <option value="">-- اختر الفرع (اختياري) --</option>
-                                                <?php foreach (($branches ?? []) as $b): ?>
-                                                    <option value="<?php echo (int)$b->id; ?>"><?php echo htmlspecialchars($b->name ?? ''); ?></option>
-                                                <?php endforeach; ?>
-                                            </select>
-                                        </div>
-                                        <div>
-                                            <label for="qa_emp_dept" style="font-size:.77rem;color:#5f706a;margin-bottom:.35rem;font-weight:700;display:block;">القسم</label>
-                                            <select id="qa_emp_dept" class="uf-select" disabled><option value="">-- اختر الفرع أولاً --</option></select>
-                                        </div>
-                                        <div style="grid-column:1 / -1;">
-                                            <label for="qa_emp_position" style="font-size:.77rem;color:#5f706a;margin-bottom:.35rem;font-weight:700;display:block;">المنصب <span style="font-weight:600;color:#8a9691;">(اختياري)</span></label>
-                                            <select id="qa_emp_position" class="uf-select" disabled><option value="">-- بدون منصب --</option></select>
-                                        </div>
-                                    </div>
-                                    <div id="qa_emp_msg" style="display:none;margin-top:.75rem;padding:.75rem .9rem;border-radius:12px;font-size:.8rem;line-height:1.7;"></div>
-                                    <div id="qa_emp_use_existing_wrap" style="display:none;margin-top:.6rem;">
-                                        <button type="button" id="qa_emp_use_existing" class="uf-btn-secondary" style="padding:.5rem .8rem;font-size:.78rem;min-width:auto;">
-                                            <i class="fas fa-link" style="color:#0d5e52;"></i> استخدام الموظف الموجود وربطه
-                                        </button>
-                                    </div>
-                                    <div style="display:flex;gap:.6rem;flex-wrap:wrap;align-items:center;margin-top:.9rem;">
-                                        <button type="button" id="qa_emp_save" class="uf-btn-primary" style="padding:.7rem 1rem;min-width:auto;font-size:.84rem;"><i class="fas fa-save"></i> حفظ الموظف وربطه</button>
-                                        <button type="button" id="qa_emp_cancel" class="uf-btn-secondary" style="padding:.68rem .9rem;min-width:auto;font-size:.84rem;">إلغاء</button>
-                                        <span style="color:#6f7f79;font-size:.75rem;">مطلوب: الاسم الكامل أو الرقم الوظيفي (أحدهما على الأقل).</span>
-                                    </div>
-                                </div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-            <div class="uf-section">
                 <h4><i class="fas fa-user-shield"></i> الصلاحية والربط الوظيفي</h4>
                 <div class="uf-grid">
                     <div class="uf-field">
@@ -289,12 +206,12 @@ foreach ($employees as $emp) { if ((string)$emp->id === $selectedEmployeeId) { $
                                 </div>
                                 <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 12px;">
                                     <div>
-                                        <label for="qa_emp_name" style="font-size:.77rem;color:#5f706a;margin-bottom:.35rem;font-weight:700;display:block;">الاسم الكامل <span style="font-weight:600;color:#8a9691;">(اختياري)</span></label>
-                                        <input type="text" id="qa_emp_name" class="uf-input" placeholder="مثال: أحمد محمد أحمد" autocomplete="off">
-                                    </div>
-                                    <div>
                                         <label for="qa_emp_code" style="font-size:.77rem;color:#5f706a;margin-bottom:.35rem;font-weight:700;display:block;">الرقم الوظيفي <span style="font-weight:600;color:#8a9691;">(اختياري)</span></label>
                                         <input type="text" id="qa_emp_code" class="uf-input" placeholder="مثال: 10045" autocomplete="off">
+                                    </div>
+                                    <div>
+                                        <label for="qa_emp_name" style="font-size:.77rem;color:#5f706a;margin-bottom:.35rem;font-weight:700;display:block;">الاسم الكامل <span style="font-weight:600;color:#8a9691;">(اختياري)</span></label>
+                                        <input type="text" id="qa_emp_name" class="uf-input" placeholder="مثال: أحمد محمد أحمد" autocomplete="off">
                                     </div>
                                     <div>
                                         <label for="qa_emp_branch" style="font-size:.77rem;color:#5f706a;margin-bottom:.35rem;font-weight:700;display:block;">الفرع</label>
@@ -317,8 +234,7 @@ foreach ($employees as $emp) { if ((string)$emp->id === $selectedEmployeeId) { $
                                 <div id="qa_emp_msg" style="display:none;margin-top:.75rem;padding:.75rem .9rem;border-radius:12px;font-size:.8rem;line-height:1.7;"></div>
                                 <div id="qa_emp_use_existing_wrap" style="display:none;margin-top:.6rem;">
                                     <button type="button" id="qa_emp_use_existing" class="uf-btn-secondary" style="padding:.5rem .8rem;font-size:.78rem;min-width:auto;">
-                                        <i class="fas fa-link" style="color:#0d5e52;"></i> استخدام الموظف الموجود وربطه
-                                    </button>
+                                        <i class="fas fa-link" style="color:#0d5e52;"></i> استخدام الموظف الموجود بالفعل</button>
                                 </div>
                                 <div style="display:flex;gap:.6rem;flex-wrap:wrap;align-items:center;margin-top:.9rem;">
                                     <button type="button" id="qa_emp_save" class="uf-btn-primary" style="padding:.7rem 1rem;min-width:auto;font-size:.84rem;"><i class="fas fa-save"></i> حفظ الموظف وربطه</button>
@@ -473,7 +389,7 @@ foreach ($employees as $emp) { if ((string)$emp->id === $selectedEmployeeId) { $
   if(qaToggle && qaBox){ qaToggle.addEventListener('click', function(){ var open = qaBox.style.display !== 'none'; qaBox.style.display = open ? 'none' : 'block'; if(!open){ qaLoadPositions(); if(qaName) qaName.focus(); } }); }
   if(qaCancel){ qaCancel.addEventListener('click', function(){ qaResetFields(); if(qaBox) qaBox.style.display='none'; }); }
   if(qaBranch){ qaBranch.addEventListener('change', function(){ qaLoadDepts(qaBranch.value); }); }
-  if(qaUseBtn){ qaUseBtn.addEventListener('click', function(){ if(qaExisting){ qaAddToPicker(qaExisting,true); qaShowMsg('تم اختيار الموظف الموجود وربطه بالنموذج. اضغط "حفظ التعديلات" لاعتماد الربط.', 'success'); if(qaUseWrap) qaUseWrap.style.display='none'; } }); }
+  if(qaUseBtn){ qaUseBtn.addEventListener('click', function(){ if(qaExisting){ qaAddToPicker(qaExisting,true); qaShowMsg('تم اختيار الموظف الموجود بالفعل. يمكنك الآن حفظ النموذج لربطه.', 'ok'); if(qaUseWrap) qaUseWrap.style.display='none'; } }); }
   if(qaSave){
     qaSave.addEventListener('click', function(){
       qaClearMsg();

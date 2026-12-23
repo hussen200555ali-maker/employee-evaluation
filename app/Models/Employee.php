@@ -345,6 +345,15 @@ public function getDetailsForSnapshot($id) {
 public function search($query, $limit = 10, $offset = 0) {
     // CD-040.2: JOIN branches/departments/positions so the unified
     // evaluation page can display and filter results by branch/dept.
+    // DEF-V2-05: symmetric Arabic normalization (hamza/taa marbuta/alef maqsura/tashkeel/spaces).
+    $query = trim((string)$query);
+    if ($query === '') {
+        return [];
+    }
+    $limit = max(1, min(50, (int)$limit));
+    $needle = \App\Services\EmployeeMatcher::normalizeKey($query);
+    $codeNeedle = mb_strtolower(trim($query), 'UTF-8');
+
     $sql = "SELECT e.id, e.emp_code, e.full_name, e.position_id,
                    e.branch_id, b.name AS branch_name,
                    e.department_id, d.name AS department_name,
@@ -353,15 +362,27 @@ public function search($query, $limit = 10, $offset = 0) {
             LEFT JOIN branches b ON e.branch_id = b.id
             LEFT JOIN departments d ON e.department_id = d.id
             LEFT JOIN positions p ON e.position_id = p.id
-            WHERE (e.full_name LIKE :query_name OR e.emp_code LIKE :query_code) AND e.is_active = 1
-            LIMIT 10";
+            WHERE e.is_active = 1
+            ORDER BY e.full_name ASC";
 
     $this->db->query($sql);
-
-    $this->db->bind(':query_name', '%' . $query . '%');
-    $this->db->bind(':query_code', '%' . $query . '%');
-
-    return $this->db->fetchAll();
+    $rows = $this->db->fetchAll() ?: [];
+    $out = [];
+    foreach ($rows as $row) {
+        $name = (string)($row->full_name ?? '');
+        $code = (string)($row->emp_code ?? '');
+        $nameNorm = \App\Services\EmployeeMatcher::normalizeKey($name);
+        $codeNorm = mb_strtolower(trim($code), 'UTF-8');
+        $nameMatch = ($needle !== '' && mb_strpos($nameNorm, $needle) !== false);
+        $codeMatch = ($codeNeedle !== '' && mb_strpos($codeNorm, $codeNeedle) !== false);
+        if ($nameMatch || $codeMatch) {
+            $out[] = $row;
+            if (count($out) >= $limit) {
+                break;
+            }
+        }
+    }
+    return $out;
 }
 
  

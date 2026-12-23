@@ -53,8 +53,8 @@ class ApiController extends Controller {
         // سنحتاج لإضافة دالة search في مودل الموظفين
         $employees = $employeeModel->search($query);
 
-        header('Content-Type: application/json');
-        echo json_encode($employees);
+        header('Content-Type: application/json; charset=utf-8');
+        echo json_encode($employees, JSON_UNESCAPED_UNICODE);
         exit();
     }
 

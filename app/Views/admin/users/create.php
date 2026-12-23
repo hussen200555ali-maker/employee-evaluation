@@ -255,12 +255,12 @@ foreach ($employees as $emp) { if ((string)$emp->id === $selectedEmployeeId) { $
                                     </div>
                                     <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 12px;">
                                         <div>
-                                            <label for="qa_emp_name" style="font-size:.77rem;color:#5f706a;margin-bottom:.35rem;font-weight:700;display:block;">الاسم الكامل <span style="font-weight:600;color:#8a9691;">(اختياري)</span></label>
-                                            <input type="text" id="qa_emp_name" class="uf-input" placeholder="مثال: أحمد محمد أحمد" autocomplete="off">
-                                        </div>
-                                        <div>
                                             <label for="qa_emp_code" style="font-size:.77rem;color:#5f706a;margin-bottom:.35rem;font-weight:700;display:block;">الرقم الوظيفي <span style="font-weight:600;color:#8a9691;">(اختياري)</span></label>
                                             <input type="text" id="qa_emp_code" class="uf-input" placeholder="مثال: 10045" autocomplete="off">
+                                        </div>
+                                        <div>
+                                            <label for="qa_emp_name" style="font-size:.77rem;color:#5f706a;margin-bottom:.35rem;font-weight:700;display:block;">الاسم الكامل <span style="font-weight:600;color:#8a9691;">(اختياري)</span></label>
+                                            <input type="text" id="qa_emp_name" class="uf-input" placeholder="مثال: أحمد محمد أحمد" autocomplete="off">
                                         </div>
                                         <div>
                                             <label for="qa_emp_branch" style="font-size:.77rem;color:#5f706a;margin-bottom:.35rem;font-weight:700;display:block;">الفرع</label>
@@ -283,8 +283,7 @@ foreach ($employees as $emp) { if ((string)$emp->id === $selectedEmployeeId) { $
                                     <div id="qa_emp_msg" style="display:none;margin-top:.75rem;padding:.75rem .9rem;border-radius:12px;font-size:.8rem;line-height:1.7;"></div>
                                     <div id="qa_emp_use_existing_wrap" style="display:none;margin-top:.6rem;">
                                         <button type="button" id="qa_emp_use_existing" class="uf-btn-secondary" style="padding:.5rem .8rem;font-size:.78rem;min-width:auto;">
-                                            <i class="fas fa-link" style="color:#0d5e52;"></i> استخدام الموظف الموجود وربطه
-                                        </button>
+                                            <i class="fas fa-link" style="color:#0d5e52;"></i> استخدام الموظف الموجود بالفعل</button>
                                     </div>
                                     <div style="display:flex;gap:.6rem;flex-wrap:wrap;align-items:center;margin-top:.9rem;">
                                         <button type="button" id="qa_emp_save" class="uf-btn-primary" style="padding:.7rem 1rem;min-width:auto;font-size:.84rem;"><i class="fas fa-save"></i> حفظ الموظف وربطه</button>
@@ -513,7 +512,7 @@ foreach ($employees as $emp) { if ((string)$emp->id === $selectedEmployeeId) { $
   }
   if(qaCancel){ qaCancel.addEventListener('click', function(){ qaResetFields(); if(qaBox) qaBox.style.display='none'; }); }
   if(qaBranch){ qaBranch.addEventListener('change', function(){ qaLoadDepts(qaBranch.value); }); }
-  if(qaUseBtn){ qaUseBtn.addEventListener('click', function(){ if(qaExisting){ qaAddToPicker(qaExisting,true); qaShowMsg('تم اختيار الموظف الموجود وربطه بالنموذج. اضغط "حفظ المستخدم" لإتمام العملية.', 'success'); if(qaUseWrap) qaUseWrap.style.display='none'; } }); }
+  if(qaUseBtn){ qaUseBtn.addEventListener('click', function(){ if(qaExisting){ qaAddToPicker(qaExisting,true); qaShowMsg('تم اختيار الموظف الموجود بالفعل. يمكنك الآن حفظ النموذج لربطه.', 'ok'); if(qaUseWrap) qaUseWrap.style.display='none'; } }); }
 
   if(qaSave){
     qaSave.addEventListener('click', function(){

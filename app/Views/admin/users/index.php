@@ -17,6 +17,7 @@ function users_page_url(array $overrides = []): string {
         }
     }
     unset($params['url']); // front controller param
+    unset($params['ajax']);
     $qs = http_build_query($params);
     return APP_URL . '/admin/users' . ($qs ? ('?' . $qs) : '');
 }
@@ -122,7 +123,7 @@ function users_page_url(array $overrides = []): string {
             <div class="uh-stat">
                 <i class="fas fa-crown"></i>
                 <strong><?php echo (int)$summary['admins_active']; ?></strong>
-                <span>مدراء نظام نشطون</span>
+                <span>مدراء نشطون</span>
             </div>
         </div>
     </div>
@@ -130,21 +131,21 @@ function users_page_url(array $overrides = []): string {
     <div class="users-panel">
         <div class="users-panel__header">
             <div>
-                <div class="users-panel__title"><i class="fas fa-users-cog"></i> سجل المستخدمين</div>
-                <span class="users-panel__sub">إدارة الحسابات والأدوار والحالة</span>
+                <div class="users-panel__title"><i class="fas fa-users-cog"></i> قائمة المستخدمين</div>
+                <span class="users-panel__sub">عرض الصلاحيات والأدوار وحالة كل حساب</span>
             </div>
             <div class="users-counter">
                 <span>المعروض</span>
-                <strong><?php echo count($users ?? []); ?></strong>
+                <strong id="users-visible-count"><?php echo count($users ?? []); ?></strong>
                 <span>من <?php echo (int)$pagination['total']; ?></span>
             </div>
         </div>
 
-        <form method="GET" action="<?php echo APP_URL; ?>/admin/users" class="users-filter">
+        <form method="GET" action="<?php echo APP_URL; ?>/admin/users" class="users-filter" id="users-filter-form">
             <div class="users-filter__grid">
                 <div>
                     <label class="form-label" for="users-q">بحث</label>
-                    <input id="users-q" type="text" name="q" class="form-control" value="<?php echo htmlspecialchars((string)($filters['q'] ?? '')); ?>" placeholder="اسم المستخدم / البريد / اسم الموظف">
+                    <input id="users-q" type="text" name="q" class="form-control" value="<?php echo htmlspecialchars((string)($filters['q'] ?? '')); ?>" placeholder="ابحث بالاسم أو البريد أو اسم الموظف..." autocomplete="off">
                 </div>
                 <div>
                     <label class="form-label" for="users-status">الحالة</label>
@@ -167,17 +168,21 @@ function users_page_url(array $overrides = []): string {
                 </div>
                 <div style="display:flex;gap:8px;flex-wrap:wrap;">
                     <button type="submit" class="btn btn-primary"><i class="fas fa-search"></i> بحث</button>
-                    <a href="<?php echo APP_URL; ?>/admin/users" class="btn btn-secondary">مسح</a>
+                    <a href="<?php echo APP_URL; ?>/admin/users" class="btn btn-secondary" id="users-clear-btn">مسح</a>
                 </div>
             </div>
         </form>
 
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin:0;padding:10px 14px;color:#6b7280;font-size:.85rem;flex-wrap:wrap;">
             <?php if (($filters['q'] ?? '') !== '' || ($filters['status'] ?? '') !== '' || (int)($filters['role_id'] ?? 0) > 0): ?>
-            <div><span style="color:#92400e;font-weight:700;">يتم عرض نتائج مفلترة</span></div>
+            <div><span style="color:#92400e;font-weight:700;">يوجد فلتر نشط</span></div>
+            <?php else: ?>
+            <div></div>
             <?php endif; ?>
+            <div id="users-live-status" style="font-size:.8rem;color:#0d5e52;display:none;">جاري التحديث...</div>
         </div>
 
+<div id="users-live-region">
 <div class="table-responsive">
     <table class="data-table">
         <thead>
@@ -187,7 +192,7 @@ function users_page_url(array $overrides = []): string {
                 <th>الدور</th>
                 <th>الحالة</th>
                 <th>آخر دخول</th>
-                <th>إجراءات</th>
+                <th>الإجراءات</th>
             </tr>
         </thead>
         <tbody>
@@ -282,7 +287,7 @@ function users_page_url(array $overrides = []): string {
                                 </button>
                             </div>
                             <?php if ($isAdminUser && !$currentIsAdmin): ?>
-                                <div style="margin-top:4px;font-size:.75rem;color:#92400e;">حساب Admin نظامي (محمي)</div>
+                                <div style="margin-top:4px;font-size:.75rem;color:#92400e;">حساب مدير نظام (مقيّد)</div>
                             <?php endif; ?>
                         </td>
                     </tr>
@@ -312,6 +317,7 @@ function users_page_url(array $overrides = []): string {
         </div>
     </div>
 <?php endif; ?>
+</div><!-- /#users-live-region -->
     </div><!-- /.users-panel -->
 </div><!-- /.users-page -->
 
@@ -347,6 +353,127 @@ function users_page_url(array $overrides = []): string {
         </div>
     </div>
 </div>
+
+<script>
+(function () {
+    var form = document.getElementById('users-filter-form');
+    var region = document.getElementById('users-live-region');
+    var statusEl = document.getElementById('users-live-status');
+    var qInput = document.getElementById('users-q');
+    if (!form || !region) return;
+
+    var timer = null;
+    var inflight = null;
+
+    function setBusy(busy) {
+        if (!statusEl) return;
+        statusEl.style.display = busy ? 'inline' : 'none';
+        statusEl.textContent = busy ? 'جاري التحديث...' : '';
+    }
+
+    function buildUrl(pageReset) {
+        var params = new URLSearchParams(new FormData(form));
+        if (pageReset) params.set('page', '1');
+        // remove empty/defaults
+        if (!params.get('q')) params.delete('q');
+        if (!params.get('status')) params.delete('status');
+        if (params.get('role_id') === '0') params.delete('role_id');
+        params.delete('url');
+        params.delete('ajax');
+        var qs = params.toString();
+        return form.action + (qs ? ('?' + qs) : '');
+    }
+
+    function swapFromHtml(html, url) {
+        var doc = new DOMParser().parseFromString(html, 'text/html');
+        var fresh = doc.getElementById('users-live-region');
+        if (!fresh) { window.location.href = url; return; }
+        region.innerHTML = fresh.innerHTML;
+        // update visible counter
+        var freshCount = doc.getElementById('users-visible-count');
+        var curCount = document.getElementById('users-visible-count');
+        if (freshCount && curCount) curCount.textContent = freshCount.textContent;
+        // update total shown in counter (text node "من X") - rebuild header counter simply
+        var freshCounter = doc.querySelector('.users-counter');
+        var curCounter = document.querySelector('.users-counter');
+        if (freshCounter && curCounter) curCounter.innerHTML = freshCounter.innerHTML;
+        // update active filter badge area
+        var freshBadge = doc.querySelector('.users-panel__header') ? null : null;
+        // update the "يوجد فلتر نشط" line
+        var freshFilterNote = doc.querySelector('#users-live-status') ? doc.querySelector('#users-live-status').parentElement : null;
+        var curFilterNote = statusEl ? statusEl.parentElement : null;
+        if (freshFilterNote && curFilterNote) {
+            // preserve statusEl
+            var busy = statusEl.style.display;
+            curFilterNote.innerHTML = freshFilterNote.innerHTML;
+            statusEl = document.getElementById('users-live-status');
+            if (statusEl) { statusEl.style.display = busy; }
+        }
+        if (window.history && window.history.pushState) {
+            window.history.pushState({usersLive: true}, '', url);
+        }
+        bindPagination();
+        // re-bind action buttons handlers by triggering a lightweight event (main.js binds on DOMContentLoaded only).
+        // For dynamically replaced rows, delegate from document (main.js uses direct querySelectorAll on load).
+        // So we re-run binding for replaced region by dispatching a custom event handled below.
+        document.dispatchEvent(new CustomEvent('users:live-updated'));
+    }
+
+    function load(url, pageReset) {
+        if (inflight && inflight.abort) inflight.abort();
+        var controller = new AbortController();
+        inflight = controller;
+        setBusy(true);
+        fetch(url, {
+            headers: { 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'text/html' },
+            signal: controller.signal,
+            credentials: 'same-origin'
+        }).then(function (r) { return r.text(); })
+          .then(function (html) { swapFromHtml(html, url); })
+          .catch(function (e) { if (e && e.name === 'AbortError') return; console.error(e); window.location.href = url; })
+          .finally(function () { if (inflight === controller) { inflight = null; setBusy(false); } });
+    }
+
+    function bindPagination() {
+        region.querySelectorAll('a.btn').forEach(function (a) {
+            if (a.__usersLiveBound) return;
+            a.__usersLiveBound = true;
+            a.addEventListener('click', function (e) {
+                if (a.classList.contains('disabled')) { e.preventDefault(); return; }
+                var href = a.getAttribute('href');
+                if (!href || href === '#') return;
+                e.preventDefault();
+                load(href, false);
+            });
+        });
+    }
+
+    form.addEventListener('submit', function (e) { e.preventDefault(); load(buildUrl(true), true); });
+    form.querySelectorAll('select').forEach(function (sel) {
+        sel.addEventListener('change', function () { load(buildUrl(true), true); });
+    });
+    if (qInput) {
+        qInput.addEventListener('input', function () {
+            clearTimeout(timer);
+            timer = setTimeout(function () { load(buildUrl(true), true); }, 350);
+        });
+    }
+    var clearBtn = document.getElementById('users-clear-btn');
+    if (clearBtn) {
+        clearBtn.addEventListener('click', function (e) {
+            e.preventDefault();
+            form.reset();
+            if (qInput) qInput.value = '';
+            var st = document.getElementById('users-status'); if (st) st.value = '';
+            var rl = document.getElementById('users-role'); if (rl) rl.value = '0';
+            load(form.action, true);
+        });
+    }
+
+    window.addEventListener('popstate', function () { load(window.location.href, false); });
+    bindPagination();
+})();
+</script>
 
 <?php
 require_once APP_ROOT . '/app/Views/layouts/footer.php';
