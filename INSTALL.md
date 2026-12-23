@@ -155,3 +155,20 @@ C:\xampp\php\php.exe tests\runner.php
 **غيّر كلمة المرور فور أول دخول** — جميع الحسابات التجريبية مضبوطة على `must_change_password=1`.
 
 </div>
+
+---
+
+## سياسة الترميز والنسخ الاحتياطي (UTF-8 / utf8mb4) — إلزامية
+
+> تمت إضافة هذا القسم كضابط وقائي بعد حادث تلوث الترميز (2026-12-23).
+
+- **ترميز قاعدة البيانات:** `utf8mb4` / `utf8mb4_unicode_ci`.
+- **تصدير قاعدة البيانات (mysqldump) — الأمر المعتمد فقط:**
+  - `cmd /c "C:\xampp\mysql\bin\mysqldump.exe --default-character-set=utf8mb4 --result-file=<file>.sql -u <user> <db>"`
+- **استيراد قاعدة البيانات — الأمر المعتمد فقط:**
+  - `cmd /c "C:\xampp\mysql\bin\mysql.exe --default-character-set=utf8mb4 -u <user> <db> < <file>.sql"`
+- **ممنوع منعًا باتًا:**
+  - استخدام PowerShell `>` أو `Out-File` لتصدير/استيراد SQL.
+  - استخدام `Get-Content | mysql`.
+  - أي تحويل يدوي `UTF-16LE ↔ UTF-8` على ملفات SQL.
+- **مرجع النسخة النظيفة:** `C:\archive\db_dumps_20261219\employee_evaluation_new_policy_20261219.sql` (SHA256 مسجل في سجلات الإصدار/الحادث).

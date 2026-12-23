@@ -64,7 +64,7 @@ $p = $editProgram ?? null; $isEdit = $p !== null; $pid = $isEdit ? (int)$p->id :
             </div>
             <div>
                 <label class="tr-label"><i class="fas fa-sitemap"></i> القسم المنفّذ</label>
-                <select class="tr-input" name="executing_department_id" id="deptSel"><option value="">عام (غير محدد)</option></select>
+                <select class="tr-input" name="executing_department_id" id="deptSel" disabled><option value="">-- اختر الفرع أولاً --</option></select>
                 <div class="hint">اختياري — إذا لم يُحدد تُحسب <?php echo htmlspecialchars($typeLabel); ?> للفرع</div>
             </div>
         </div>
@@ -91,11 +91,19 @@ var EDIT_DEPT = <?php echo $isEdit ? (int)($p->executing_department_id ?? 0) : '
     sel.addEventListener('change', sync); sync();
 })();
 function loadDepts(sel){
-    var ds = document.getElementById('deptSel'); ds.innerHTML = '<option value="">عام (غير محدد)</option>';
-    var bid = parseInt(sel.value);
+    var ds = document.getElementById('deptSel');
+    var bid = parseInt(sel ? sel.value : 0) || 0;
+    ds.innerHTML = '';
+    if (!bid) {
+        var o0 = document.createElement('option'); o0.value=''; o0.textContent='-- اختر الفرع أولاً --'; ds.appendChild(o0);
+        ds.disabled = true;
+        return;
+    }
+    var o = document.createElement('option'); o.value=''; o.textContent='— بدون تحديد قسم —'; ds.appendChild(o);
     DEPTS.filter(function(d){ return d.branch_id === bid; }).forEach(function(d){
-        var o = document.createElement('option'); o.value = d.id; o.textContent = d.name; ds.appendChild(o);
+        var op = document.createElement('option'); op.value = d.id; op.textContent = d.name; ds.appendChild(op);
     });
+    ds.disabled = false;
 }
 (function(){ // edit mode: load departments for the saved branch + reselect saved dept
     var bs = document.getElementById('branchSel');

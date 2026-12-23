@@ -350,4 +350,116 @@ try {
         $this->assertSame(1, (int)$st->fetchColumn(), 'admin user must not be deleted by non-admin');
         $this->assertSame(1, $this->countAction('USER_DELETE_BLOCKED_ADMIN_ONLY', $targetAdmin));
     }
+
+    public function testForceLogoutBumpsVersionAndAudits(): void
+    {
+        $this->skipIfDbUnavailable();
+        $adminRole = $this->ensureSystemAdminRole();
+        $actor = $this->seedUser('fl_actor', $adminRole);
+        $targetRole = $this->seedRole('fl_role');
+        $target = $this->seedUser('fl_target', $targetRole);
+
+        $db = $this->testDb();
+        $st = $db->prepare('SELECT permissions_version FROM users WHERE id=?');
+        $st->execute([$target]);
+        $before = (int)$st->fetchColumn();
+
+        $script = $this->tempFile('php');
+        $boot = var_export(APP_ROOT . '/tests/bootstrap.php', true);
+        $actorExport = var_export($actor, true);
+        $targetExport = var_export($target, true);
+        file_put_contents($script, '<?php
+require ' . $boot . ';
+$_SESSION = [];
+$_SESSION["user_id"] = ' . $actorExport . ';
+$_SESSION["user_roles"] = ["Admin"];
+\App\Core\Auth::refreshSessionPermissions();
+$_SERVER["REQUEST_METHOD"] = "POST";
+$_SERVER["REMOTE_ADDR"] = "127.0.0.1";
+$payload = json_encode(["user_id" => ' . $targetExport . ']);
+$tmp = tempnam(sys_get_temp_dir(), "json");
+file_put_contents($tmp, $payload);
+class PhpInputOverrideForceLogout {
+    public $context; private $pos=0; private $data="";
+    public function stream_open($path,$mode,$options,&$opened){ if($path==="php://input"){ $this->data=file_get_contents($GLOBALS["tmp"]); $this->pos=0; return true;} return false; }
+    public function stream_read($count){ $chunk=substr($this->data,$this->pos,$count); $this->pos+=strlen($chunk); return $chunk; }
+    public function stream_eof(){ return $this->pos>=strlen($this->data); }
+    public function stream_stat(){ return []; }
+}
+stream_wrapper_unregister("php");
+stream_wrapper_register("php", "PhpInputOverrideForceLogout");
+$GLOBALS["tmp"]=$tmp;
+try {
+    $c = new \App\Controllers\Admin\UserController();
+    $c->forceLogout();
+} catch (Throwable $e) {
+    echo "EXC:" . $e->getMessage();
+}
+');
+        $res = $this->runCli([$script]);
+        $this->assertSame(0, $res['exit'], $res['stderr'] . $res['stdout']);
+
+        $st = $db->prepare('SELECT permissions_version FROM users WHERE id=?');
+        $st->execute([$target]);
+        $after = (int)$st->fetchColumn();
+        $this->assertSame($before + 1, $after, 'force logout must bump permissions_version');
+        $this->assertSame(1, $this->countAction('USER_FORCE_LOGOUT', $target));
+    }
+
+    public function testNonAdminCannotForceLogoutAdminUser(): void
+    {
+        $this->skipIfDbUnavailable();
+        $adminRole = $this->ensureSystemAdminRole();
+        $editRole = $this->seedRole('fl_editor', ['users.view','users.edit','users.create','users.delete']);
+        $actor = $this->seedUser('fl_editor_actor', $editRole);
+        $targetAdmin = $this->seedUser('fl_admin_target', $adminRole);
+
+        $db = $this->testDb();
+        $st = $db->prepare('SELECT permissions_version FROM users WHERE id=?');
+        $st->execute([$targetAdmin]);
+        $before = (int)$st->fetchColumn();
+
+        $script = $this->tempFile('php');
+        $boot = var_export(APP_ROOT . '/tests/bootstrap.php', true);
+        $actorExport = var_export($actor, true);
+        $targetExport = var_export($targetAdmin, true);
+        file_put_contents($script, '<?php
+require ' . $boot . ';
+$_SESSION = [];
+$_SESSION["user_id"] = ' . $actorExport . ';
+$_SESSION["user_roles"] = ["Editor"];
+$_SESSION["user_permissions"] = ["users.view","users.create","users.edit","users.delete"];
+$_SESSION["permissions_version"] = 1;
+$_SESSION["permissions_check_at"] = time();
+$_SERVER["REQUEST_METHOD"] = "POST";
+$_SERVER["REMOTE_ADDR"] = "127.0.0.1";
+$payload = json_encode(["user_id" => ' . $targetExport . ']);
+$tmp = tempnam(sys_get_temp_dir(), "json");
+file_put_contents($tmp, $payload);
+class PhpInputOverrideForceLogout2 {
+    public $context; private $pos=0; private $data="";
+    public function stream_open($path,$mode,$options,&$opened){ if($path==="php://input"){ $this->data=file_get_contents($GLOBALS["tmp"]); $this->pos=0; return true;} return false; }
+    public function stream_read($count){ $chunk=substr($this->data,$this->pos,$count); $this->pos+=strlen($chunk); return $chunk; }
+    public function stream_eof(){ return $this->pos>=strlen($this->data); }
+    public function stream_stat(){ return []; }
+}
+stream_wrapper_unregister("php");
+stream_wrapper_register("php", "PhpInputOverrideForceLogout2");
+$GLOBALS["tmp"]=$tmp;
+try {
+    $c = new \App\Controllers\Admin\UserController();
+    $c->forceLogout();
+} catch (Throwable $e) {
+    echo "EXC:" . $e->getMessage();
+}
+');
+        $res = $this->runCli([$script]);
+        $this->assertSame(0, $res['exit'], $res['stderr'] . $res['stdout']);
+
+        $st = $db->prepare('SELECT permissions_version FROM users WHERE id=?');
+        $st->execute([$targetAdmin]);
+        $after = (int)$st->fetchColumn();
+        $this->assertSame($before, $after, 'non-admin must not force-logout admin user');
+        $this->assertSame(0, $this->countAction('USER_FORCE_LOGOUT', $targetAdmin));
+    }
 }

@@ -141,7 +141,13 @@ final class BulkEvaluationController extends Controller
      */
     public function quickAdd(): void
     {
-        Auth::enforce('evaluations.create');
+        $canQuickAdd = Auth::userHasPermission('evaluations.create')
+            || Auth::userHasPermission('users.create')
+            || Auth::userHasPermission('users.edit');
+        if (!$canQuickAdd) {
+            $this->json(['error' => 'غير مصرح لك بتنفيذ هذا الإجراء.'], 403);
+            return;
+        }
         Auth::validateCsrfToken($_POST['_token'] ?? $_POST['_csrf'] ?? '');
 
         $fullName = trim((string)($_POST['full_name'] ?? ''));
@@ -149,74 +155,70 @@ final class BulkEvaluationController extends Controller
         $branchId = (int)($_POST['branch_id'] ?? 0);
         $deptId   = (int)($_POST['department_id'] ?? 0);
 
-        // CD-043: المنصب اختياري — الفراغ يعني NULL، وأي قيمة غير فارغة تُتحقق من positions.
         $positionRaw = $_POST['position_id'] ?? '';
         if (is_array($positionRaw)) {
-            $this->json(['error' => 'المنصب غير صالح'], 400);
+            $this->json(['error' => 'معرّف المنصب غير صالح.'], 400);
             return;
         }
         $positionRaw = trim((string)$positionRaw);
 
-        // DIR-BULK-CREATE-FIX-V2.0: يُكتفى بأحدهما؛ يُمنع فقط غياب الاثنين معاً.
+        // Rule: at least one of full name or employee code is required.
         if ($fullName === '' && $empCode === '') {
-            $this->json(['error' => 'الاسم أو الرقم الوظيفي مطلوب'], 400);
+            $this->json(['error' => 'يرجى إدخال الاسم الكامل أو الرقم الوظيفي على الأقل.'], 400);
             return;
         }
 
         $db = Database::getInstance();
 
-        // DIR-BULK-CREATE-FIX-V2.0: لا أكواد وهمية — يُخزَّن NULL عند غياب الرقم الحقيقي.
-        if ($fullName === '') {
-            $fullName = 'موظف بدون اسم';
-        }
+        // If code only: store a clear temporary display name (#CODE). Never store a fake "no name".
+        // If name is provided, keep it exactly as entered (original form).
+        $storedName = $fullName !== '' ? $fullName : ('#' . $empCode);
 
-        // CD-043: التحقق من المنصب — ctype_digit + وجود فعلي في جدول positions.
         $positionId    = null;
         $positionTitle = '';
         if ($positionRaw !== '') {
             if (!ctype_digit($positionRaw)) {
-                $this->json(['error' => 'المنصب غير صالح'], 400);
+                $this->json(['error' => 'معرّف المنصب غير صالح.'], 400);
                 return;
             }
             $db->query('SELECT id, title FROM positions WHERE id = :id LIMIT 1');
             $db->bind(':id', (int)$positionRaw);
             $positionRow = $db->fetch();
             if (!$positionRow) {
-                $this->json(['error' => 'المنصب غير موجود'], 400);
+                $this->json(['error' => 'المنصب المحدد غير موجود.'], 400);
                 return;
             }
             $positionId    = (int)$positionRow->id;
             $positionTitle = (string)$positionRow->title;
         }
 
-        // فحص التكرار للكود الحقيقي فقط (NULL لا يُكرَّر ولا يُفحص).
+        // Duplicate employee code (system-wide unique).
         if ($empCode !== '') {
-            $db->query('SELECT id FROM employees WHERE emp_code = :code LIMIT 1');
+            $db->query('SELECT e.id, e.emp_code, e.full_name, d.name AS department_name, b.name AS branch_name, p.title AS position_title
+                        FROM employees e
+                        LEFT JOIN departments d ON d.id = e.department_id
+                        LEFT JOIN branches b ON b.id = e.branch_id
+                        LEFT JOIN positions p ON p.id = e.position_id
+                        WHERE e.emp_code = :code LIMIT 1');
             $db->bind(':code', $empCode);
-            if ($db->fetch()) {
-                // DIR-UAT-FIXES-PHASE2/2.3: أعد بيانات الموظف الموجود مع 409 لدعم زر «استخدام الموظف الموجود».
-                $db->query('SELECT e.id, e.emp_code, e.full_name, d.name AS department_name, b.name AS branch_name, p.title AS position_title
-                            FROM employees e
-                            LEFT JOIN departments d ON d.id = e.department_id
-                            LEFT JOIN branches b ON b.id = e.branch_id
-                            LEFT JOIN positions p ON p.id = e.position_id
-                            WHERE e.emp_code = :code LIMIT 1');
-                $db->bind(':code', $empCode);
-                $existing = $db->fetch();
-                $payload = ['error' => 'الرقم الوظيفي موجود مسبقاً'];
-                if ($existing) {
-                    $payload['existing'] = $existing;
-                }
-                $this->json($payload, 409);
+            $existing = $db->fetch();
+            if ($existing) {
+                $existingName = trim((string)($existing->full_name ?? ''));
+                $label = $existingName !== '' ? $existingName : ('#' . (string)($existing->emp_code ?? $empCode));
+                $this->json([
+                    'error'    => 'الرقم الوظيفي (' . $empCode . ') مسجّل مسبقًا للموظف: ' . $label . '. يمكنك استخدام الموظف الموجود بدلاً من إنشاء سجل جديد.',
+                    'code'     => 'EMP_CODE_DUPLICATE',
+                    'existing' => $existing,
+                ], 409);
                 return;
             }
         }
 
-        // DIR-UAT-FIXES-ADDITIONAL/D: عند غياب الرقم الوظيفي، امنع تكرار
-        // الاسم + الفرع + القسم بعد التطبيع العربي الكامل (6 أنواع).
-        // المقارنة تتم في PHP على الأسماء المطبّعة (وليس في SQL) لضمان تطابق
-        // الهمزات/التاء المربوطة/الألف المقصورة/التشكيل/المسافات/الترقيم.
-        if ($empCode === '') {
+        // Duplicate name check (normalized). Treat Arabic letter-form variants as the same name
+        // (e.g. أحمد / إحمد / احمد) and keep the originally entered name as-is when saving.
+        // Applied for name-only quick-add (no emp_code). When a unique emp_code is provided,
+        // emp_code is the identifier and we do not block on same-name variants.
+        if ($fullName !== '' && $empCode === '') {
             $db->query(
                 'SELECT e.id, e.emp_code, e.full_name,
                         d.name AS department_name, b.name AS branch_name, p.title AS position_title
@@ -232,24 +234,24 @@ final class BulkEvaluationController extends Controller
             $candidates = $db->fetchAll();
 
             foreach ($candidates as $candidate) {
-                if (EmployeeMatcher::namesEqual($fullName, (string)$candidate->full_name)) {
+                if (EmployeeMatcher::namesEqual($fullName, (string)($candidate->full_name ?? ''))) {
+                    $existingName = trim((string)($candidate->full_name ?? ''));
                     $this->json([
-                        'error'    => 'يوجد موظف بنفس الاسم في نفس الفرع والقسم',
+                        'error'    => 'يوجد موظف مسجّل بنفس الاسم (' . ($existingName !== '' ? $existingName : $fullName) . ') ضمن نفس الفرع/القسم. اختلاف شكل الكتابة (مثل أحمد/إحمد/احمد) يُعامل نفس الاسم. استخدم الموظف الموجود أو أدخل الرقم الوظيفي للتمييز.',
                         'code'     => 'NAME_DUPLICATE',
                         'existing' => $candidate,
-                    ], 400);
+                    ], 409);
                     return;
                 }
             }
         }
-
         // Insert minimal employee
         $db->query(
             'INSERT INTO employees (emp_code, full_name, branch_id, department_id, position_id, is_active, profile_status, created_at)
              VALUES (:code, :name, :branch, :dept, :position, 1, "incomplete", NOW())'
         );
         $db->bind(':code', $empCode !== '' ? $empCode : null);
-        $db->bind(':name', $fullName);
+        $db->bind(':name', $storedName);
         $db->bind(':branch', $branchId > 0 ? $branchId : null);
         $db->bind(':dept', $deptId > 0 ? $deptId : null);
         $db->bind(':position', $positionId);

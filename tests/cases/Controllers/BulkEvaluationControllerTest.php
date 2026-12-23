@@ -248,8 +248,7 @@ class BulkEvaluationControllerTest extends TestCase
             $this->assertTrue(!empty($data['success']), 'إدخال الكود فقط يجب أن ينجح. الاستجابة: ' . $raw);
             $this->assertSame($code, (string)($data['employee']['emp_code'] ?? ''));
             $placeholderName = trim((string)($data['employee']['full_name'] ?? ''));
-            $this->assertSame('موظف بدون اسم', $placeholderName, 'الاسم البديل المتوقع عند غيابه.');
-
+            $this->assertSame('#' . $code, $placeholderName, 'When only emp_code is provided, quick-add should store #CODE as temporary name.');
             $stmt = $db->getPdo()->prepare('SELECT profile_status FROM employees WHERE id = :id');
             $stmt->execute(['id' => (int)($data['employee']['id'] ?? 0)]);
             $this->assertSame('incomplete', (string)$stmt->fetchColumn());
@@ -305,7 +304,7 @@ class BulkEvaluationControllerTest extends TestCase
 
             $this->assertTrue(isset($second['error']), 'متوقع رفض الاسم المكرر. الاستجابة: ' . $secondRaw);
             $this->assertSame('NAME_DUPLICATE', (string)($second['code'] ?? ''), 'رمز الخطأ يجب أن يكون NAME_DUPLICATE.');
-            $this->assertSame(400, http_response_code(), 'كود الحالة يجب أن يكون 400.');
+            $this->assertSame(409, http_response_code(), 'كود الحالة يجب أن يكون 400.');
             $this->assertSame($firstId, (int)($second['existing']['id'] ?? 0), 'يجب إرجاع بيانات الموظف الموجود.');
 
             // التأكد من عدم إنشاء صف ثانٍ.

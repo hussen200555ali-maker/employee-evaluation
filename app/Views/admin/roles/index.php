@@ -16,22 +16,45 @@ require_once APP_ROOT . '/app/Views/layouts/header.php';
 <!-- ================================================== -->
 <!--                 1. رأس الصفحة (Header)              -->
 <!-- ================================================== -->
-<div class="page-header">
-    <h2><i class="fas fa-user-tag"></i> إدارة الأدوار والصلاحيات</h2>
-    
-    <!-- زر الانتقال إلى صفحة إنشاء دور جديد -->
-    <a href="<?php echo APP_URL; ?>/admin/roles/create" class="btn-add">
-        <i class="fas fa-plus"></i> إضافة دور جديد
-    </a>
+<style>
+.roles-page-hero { position: relative; isolation: isolate; overflow: hidden; border-radius: 20px; padding: clamp(1.25rem,2vw + .8rem,1.9rem); margin-bottom: 1.1rem; color: #effaf5; background: linear-gradient(120deg, #093f37 0%, #0d6658 62%, #147b6a 100%); box-shadow: 0 18px 40px rgba(9,63,55,.20); display:flex; align-items:flex-start; justify-content:space-between; gap:1rem; flex-wrap:wrap; }
+.roles-page-hero::after { content:''; position:absolute; inset:0; z-index:-1; opacity:.4; background-image: radial-gradient(circle at 92% 18%, rgba(255,255,255,.22) 0 2px, transparent 3px); background-size:18px 18px; }
+.roles-page-hero .eyebrow { display:inline-flex; align-items:center; gap:.5rem; color:#c6eadf; font-size:.74rem; font-weight:800; margin-bottom:.55rem; letter-spacing:.02em; }
+.roles-page-hero .eyebrow i { color:#f3ca78; }
+.roles-page-hero h1 { color:#fff; font-weight:900; font-size:clamp(1.45rem,2vw + .7rem,2.1rem); margin:0 0 .45rem; line-height:1.25; }
+.roles-page-hero h1 .accent { color:#f3ca78; }
+.roles-page-hero p { color:rgba(255,255,255,.8); margin:0; font-size:.92rem; line-height:1.85; max-width:46rem; }
+.roles-page-hero__cta { display:inline-flex; align-items:center; gap:.55rem; background:linear-gradient(90deg,#f3ca78,#c8943f); color:#3a2a06; font-weight:800; border-radius:12px; padding:.72rem 1.1rem; text-decoration:none; border:0; box-shadow:0 12px 28px rgba(200,148,63,.32); font-size:.9rem; }
+.roles-page-hero__cta:hover { transform:translateY(-1px); color:#3a2a06; }
+.roles-page-hero__stats { display:flex; gap:.65rem; flex-wrap:wrap; margin-top:1rem; }
+.rh-stat { min-width:7rem; padding:.8rem .9rem; border-radius:16px; border:1px solid rgba(255,255,255,.18); background:rgba(255,255,255,.10); backdrop-filter:blur(10px); }
+.rh-stat i { color:#f3ca78; font-size:.82rem; display:block; margin-bottom:.35rem; }
+.rh-stat strong { display:block; color:#fff; font-weight:900; font-size:1.5rem; line-height:1; }
+.rh-stat span { font-size:.7rem; color:rgba(255,255,255,.72); display:block; margin-top:.35rem; }
+</style>
+
+<?php
+$rolesCount = !empty($data['roles']) && is_array($data['roles']) ? count($data['roles']) : 0;
+$systemRoles = 0; $customRoles = 0;
+foreach (($data['roles'] ?? []) as $r) { if (!empty($r->is_system_role)) $systemRoles++; else $customRoles++; }
+?>
+<div class="roles-page-hero">
+    <div style="flex:1 1 22rem; min-width:17rem;">
+        <div class="eyebrow"><i class="fas fa-shield-alt"></i> إدارة الوصول والصلاحيات</div>
+        <h1>إدارة <span class="accent">الأدوار والصلاحيات</span></h1>
+        <p>تعريف أدوار العمل وضبط الصلاحيات المرتبطة بكل دور، بما يضمن وضوح المسؤوليات والتحكم الآمن في الوصول.</p>
+        <div class="roles-page-hero__stats">
+            <div class="rh-stat"><i class="fas fa-user-tag"></i><strong><?php echo (int)$rolesCount; ?></strong><span>إجمالي الأدوار</span></div>
+            <div class="rh-stat"><i class="fas fa-lock"></i><strong><?php echo (int)$systemRoles; ?></strong><span>أدوار نظامية</span></div>
+            <div class="rh-stat"><i class="fas fa-sliders-h"></i><strong><?php echo (int)$customRoles; ?></strong><span>أدوار مخصصة</span></div>
+        </div>
+    </div>
+    <div>
+        <a href="<?php echo APP_URL; ?>/admin/roles/create" class="roles-page-hero__cta">
+            <i class="fas fa-plus"></i> إضافة دور جديد
+        </a>
+    </div>
 </div>
-
-<p class="lead">
-    تحكم في الصلاحيات الممنوحة لكل دور في النظام. أي تغيير يتم حفظه تلقائياً.
-</p>
-
-
-<!-- ================================================== -->
-<!--            2. شبكة عرض بطاقات الأدوار (Grid)         -->
 <!-- ================================================== -->
 <div class="roles-grid">
     <?php if (!empty($data['roles'])): ?>

@@ -1303,3 +1303,198 @@ document.addEventListener('DOMContentLoaded', function() {
         observer.observe(section);
     });
 });
+// ==================================================
+//   U1-C: User management handlers (delegated, UTF-8 clean)
+// ==================================================
+document.addEventListener('click', function (e) {
+    const button = e.target.closest('.js-edit-role');
+    if (!button) return;
+    e.preventDefault();
+    const modalEl = document.getElementById('editRoleModal');
+    if (!modalEl) return;
+    const modal = bootstrap.Modal.getOrCreateInstance(modalEl);
+    const userId = button.dataset.userId;
+    const username = button.dataset.username || '';
+    const currentRoleId = button.dataset.currentRoleId || '';
+    const idInput = document.getElementById('edit-user-id');
+    const nameEl = document.getElementById('username-placeholder');
+    const roleSelect = document.getElementById('edit-role-id');
+    if (idInput) idInput.value = userId;
+    if (nameEl) nameEl.textContent = username;
+    if (roleSelect) roleSelect.value = currentRoleId;
+    modal.show();
+});
+
+document.addEventListener('click', function (e) {
+    const button = e.target.closest('.js-toggle-status');
+    if (!button) return;
+    e.preventDefault();
+    const userId = button.dataset.userId;
+    const username = button.dataset.username || '';
+    Swal.fire({
+        title: 'تأكيد تغيير الحالة',
+        text: `هل أنت متأكد من تغيير حالة المستخدم "${username}"؟`,
+        icon: 'warning',
+        showCancelButton: true,
+        confirmButtonColor: '#3085d6',
+        cancelButtonColor: '#d33',
+        confirmButtonText: 'نعم، غيّر الحالة',
+        cancelButtonText: 'إلغاء'
+    }).then((result) => {
+        if (result.isConfirmed) {
+            fetch('/employee-evaluation/admin/users/toggle-status', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Accept': 'application/json',
+                    'X-CSRF-Token': getCsrfToken()
+                },
+                body: JSON.stringify({ user_id: userId })
+            })
+            .then(response => response.json())
+            .then(data => {
+                if (data.success) {
+                    window.location.reload();
+                } else {
+                    Swal.fire('خطأ', data.message || 'فشل تغيير حالة المستخدم.', 'error');
+                }
+            })
+            .catch(err => {
+                Swal.fire('خطأ', 'حدث خطأ أثناء الاتصال بالخادم.', 'error');
+                console.error(err);
+            });
+        }
+    });
+});
+
+document.addEventListener('click', function (e) {
+    const button = e.target.closest('.js-force-logout');
+    if (!button) return;
+    e.preventDefault();
+    const userId = button.dataset.userId;
+    const username = button.dataset.username || '';
+    Swal.fire({
+        title: 'تأكيد إنهاء الجلسات',
+        text: `سيتم إنهاء جميع جلسات المستخدم "${username}" وإجباره على تسجيل الدخول مجددًا. هل تريد المتابعة؟`,
+        icon: 'warning',
+        showCancelButton: true,
+        confirmButtonColor: '#f59e0b',
+        confirmButtonText: 'نعم، أنهِ الجلسات',
+        cancelButtonText: 'إلغاء'
+    }).then((result) => {
+        if (result.isConfirmed) {
+            fetch('/employee-evaluation/admin/users/force-logout', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Accept': 'application/json',
+                    'X-CSRF-Token': getCsrfToken()
+                },
+                body: JSON.stringify({ user_id: userId })
+            })
+            .then(response => response.json())
+            .then(data => {
+                if (data.success) {
+                    showToast('success', data.message);
+                } else {
+                    showToast('error', data.message || 'فشل إنهاء الجلسات.');
+                }
+            })
+            .catch(err => {
+                showToast('error', 'حدث خطأ أثناء الاتصال بالخادم.');
+                console.error(err);
+            });
+        }
+    });
+});
+
+document.addEventListener('click', function (e) {
+    const button = e.target.closest('.js-reset-password');
+    if (!button) return;
+    e.preventDefault();
+    const userId = button.dataset.userId;
+    const username = button.dataset.username || '';
+    Swal.fire({
+        title: 'تأكيد إعادة تعيين كلمة المرور',
+        text: `هل أنت متأكد من إعادة تعيين كلمة مرور المستخدم "${username}"؟ سيتم إنشاء كلمة مرور مؤقتة.`,
+        icon: 'question',
+        showCancelButton: true,
+        confirmButtonText: 'نعم، أعد التعيين',
+        cancelButtonText: 'إلغاء'
+    }).then((result) => {
+        if (result.isConfirmed) {
+            Swal.showLoading();
+            fetch('/employee-evaluation/admin/users/reset-password', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Accept': 'application/json',
+                    'X-CSRF-Token': getCsrfToken()
+                },
+                body: JSON.stringify({ user_id: userId })
+            })
+            .then(response => response.json().catch(() => ({})).then(data => ({ ok: response.ok, data })))
+            .then(({ ok, data }) => {
+                if (ok && data.success) {
+                    Swal.fire({
+                        title: 'تمت إعادة التعيين',
+                        html: `<div style="line-height:1.9">كلمة المرور المؤقتة للمستخدم <strong>${username}</strong>:<br><code style="display:inline-block;margin-top:8px;padding:6px 10px;background:#f5f5f5;border-radius:6px;direction:ltr">${data.newPassword || ''}</code><br><small>سيُطلب من المستخدم تغييرها عند تسجيل الدخول.</small></div>`,
+                        icon: 'success',
+                        confirmButtonText: 'حسنًا'
+                    });
+                } else {
+                    Swal.fire({
+                        title: 'تعذّر التنفيذ',
+                        text: (data && data.message) ? data.message : 'فشل إعادة تعيين كلمة المرور.',
+                        icon: 'error',
+                        confirmButtonText: 'موافق'
+                    });
+                }
+            })
+            .catch(err => {
+                Swal.fire({
+                    title: 'خطأ اتصال',
+                    text: 'حدث خطأ أثناء الاتصال بالخادم.',
+                    icon: 'error',
+                    confirmButtonText: 'موافق'
+                });
+                console.error(err);
+            });
+        }
+    });
+});
+
+document.addEventListener('click', function (e) {
+    const button = e.target.closest('.js-delete-user');
+    if (!button) return;
+    e.preventDefault();
+    const userId = button.dataset.userId;
+    const username = button.dataset.username || '';
+    Swal.fire({
+        title: 'هل أنت متأكد؟',
+        text: `سيتم حذف المستخدم "${username}" نهائيًا. لا يمكن التراجع عن هذا الإجراء.`,
+        icon: 'warning',
+        showCancelButton: true,
+        confirmButtonColor: '#d33',
+        confirmButtonText: 'نعم، احذف',
+        cancelButtonText: 'إلغاء'
+    }).then((result) => {
+        if (result.isConfirmed) {
+            const form = document.createElement('form');
+            form.method = 'POST';
+            form.action = (typeof APP_URL !== 'undefined' ? APP_URL : '/employee-evaluation') + '/admin/users/delete';
+            const idField = document.createElement('input');
+            idField.type = 'hidden';
+            idField.name = 'id';
+            idField.value = userId;
+            form.appendChild(idField);
+            const csrf = document.createElement('input');
+            csrf.type = 'hidden';
+            csrf.name = '_token';
+            csrf.value = getCsrfToken();
+            form.appendChild(csrf);
+            document.body.appendChild(form);
+            form.submit();
+        }
+    });
+});
